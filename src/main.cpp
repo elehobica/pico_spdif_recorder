@@ -57,6 +57,7 @@ static uint32_t signal_history_filtered_neg[NUM_SIGNALS] = {~0UL, ~0UL};
 
 static bool core1_running = false;
 static BYTE fs_type = 0;
+static float card_size_gb = 0.0f;
 volatile static bool stable_flg = false;
 volatile static bool lost_stable_flg = false;
 enum class signal_event_t {
@@ -156,6 +157,31 @@ static bool _store_config_param()
     return result;
 }
 
+static const char* _board_name()
+{
+    if (picoW) {
+#if defined(RASPBERRYPI_PICO2_W)
+        return "Pico 2 W";
+#else
+        return "Pico W";
+#endif
+    }
+    return "Pico";
+}
+
+static const char* _fs_type_name()
+{
+    return (fs_type == FS_FAT12) ? "FAT12" :
+           (fs_type == FS_FAT16) ? "FAT16" :
+           (fs_type == FS_FAT32) ? "FAT32" :
+           (fs_type == FS_EXFAT) ? "exFAT" : "unknown format";
+}
+
+static void _print_card_info()
+{
+    printf(" card info: %s %7.2f GB (GB = 1E9 Bytes)\r\n", _fs_type_name(), card_size_gb);
+}
+
 static bool _fatfs_init()
 {
     // FATFS configuration
@@ -186,12 +212,8 @@ static bool _fatfs_init()
     printf("FATFS mount ok\r\n");
 
     // Print card info
-    const char* format = (fs.fs_type == FS_FAT12) ? "FAT12" :
-                         (fs.fs_type == FS_FAT16) ? "FAT16" :
-                         (fs.fs_type == FS_FAT32) ? "FAT32" :
-                         (fs.fs_type == FS_EXFAT) ? "exFAT" : "unknown format";
-    printf("Card info: %s %7.2f GB (GB = 1E9 Bytes)\n\n", format, fs.csize * fs.n_fatent * 512E-9);
     fs_type = fs.fs_type;
+    card_size_gb = static_cast<float>(fs.csize * fs.n_fatent * 512E-9);
 
     return true;
 }
@@ -214,6 +236,10 @@ static void _warn_rf64_wav_unavailable()
 
 static void _show_help(const bits_per_sample_t bits_per_sample)
 {
+    printf("---------------------------\r\n");
+    printf(" pico_spdif_recorder ver. %s\r\n", APP_VERSION);
+    printf(" board: %s\r\n", _board_name());
+    _print_card_info();
     printf("---------------------------\r\n");
     printf(" bit resolution:   %d bits\r\n", static_cast<int>(bits_per_sample));
     printf(" auto blank split: %s\r\n", spdif_rec_wav::get_auto_blank_split() ? "on" : "off");
@@ -435,11 +461,7 @@ int main()
             _led_disp_error(main_error_t::CYW43_INIT_ERROR, true);
             return 1;
         }
-#if defined(RASPBERRYPI_PICO2_W)
-        printf("Pico 2 W\r\n");
-#else
-        printf("Pico W\r\n");
-#endif
+        printf("%s\r\n", _board_name());
         const auto& ssid = cfgParam.P_CFG_WIFI_SSID.get();
         const auto& pass = cfgParam.P_CFG_WIFI_PASS.get();
         // connect Wi-Fi to get time by NTP
@@ -457,7 +479,7 @@ int main()
             printf("No Wi-Fi SSID information. Skip Wi-Fi connection for NTP\r\n");
         }
     } else {
-        printf("Pico\r\n");
+        printf("board: %s\r\n", _board_name());
         // LED
         gpio_init(PIN_LED);
         gpio_set_dir(PIN_LED, GPIO_OUT);
@@ -494,8 +516,6 @@ int main()
     while (getchar_timeout_us(1) != PICO_ERROR_TIMEOUT) {};
 
     bits_per_sample = gpio_get(PIN_SWITCH_24BIT) ? bits_per_sample_t::_16BITS : bits_per_sample_t::_24BITS;
-    printf("---------------------------\r\n");
-    printf("  pico_spdif_recorder ver. %s\r\n", APP_VERSION);
     _show_help(bits_per_sample);
 
     while (true) {

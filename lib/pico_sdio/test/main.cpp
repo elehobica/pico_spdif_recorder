@@ -1,0 +1,365 @@
+/*------------------------------------------------------/
+/ Copyright (c) 2026, Elehobica
+/ Released under the BSD-2-Clause
+/ refer to https://opensource.org/licenses/BSD-2-Clause
+/------------------------------------------------------*/
+
+// Standalone test of pico_sdio: init, sampling phase scan, read / write benchmark with latency
+// WARNING: write test destroys data on the card
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "hardware/clocks.h"
+#include "hardware/gpio.h"
+#include "hardware/pio.h"
+#include "pico/stdlib.h"
+
+#include "sdio_card.h"
+
+// pins connected to DAT0 / DAT3 through resistors for SPI firmware (MISO, CS)
+static constexpr uint PROTECT_PINS[] = {4, 5};
+
+static constexpr uint32_t BUF_BLOCKS = SDIO_MAX_BLOCKS;
+static uint32_t _buf[2][BUF_BLOCKS * SDIO_BLOCK_SIZE / 4];
+
+static uint32_t _chunk_blocks = BUF_BLOCKS;
+static uint32_t _write_mbytes = 64;
+static uint32_t _seed = 0;
+
+struct clk_option_t {
+    uint16_t div_int;
+    uint8_t div_frac;
+};
+static constexpr clk_option_t CLK_OPTIONS[] = {{3, 0}, {4, 0}, {6, 0}, {2, 128}, {10, 0}};
+static constexpr int NUM_CLK_OPTIONS = sizeof(CLK_OPTIONS) / sizeof(CLK_OPTIONS[0]);
+
+static constexpr uint32_t HIST_MS[] = {1, 2, 5, 10, 20, 50, 100, 200};
+static constexpr int NUM_HIST = sizeof(HIST_MS) / sizeof(HIST_MS[0]) + 1;
+
+static bool _ready = false;
+
+static inline uint32_t _pattern(uint32_t lba, uint32_t i)
+{
+    return (lba * 0x9e3779b1u) ^ (i * 0x85ebca77u) ^ _seed;
+}
+
+static void _fill(uint32_t* buf, uint32_t lba, uint32_t blocks)
+{
+    for (uint32_t b = 0; b < blocks; b++) {
+        for (uint32_t i = 0; i < SDIO_BLOCK_SIZE / 4; i++) {
+            buf[b * (SDIO_BLOCK_SIZE / 4) + i] = _pattern(lba + b, i);
+        }
+    }
+}
+
+struct stat_t {
+    uint64_t sum;
+    uint32_t max;
+    uint32_t min;
+    uint32_t count;
+    uint32_t hist[NUM_HIST];
+    void reset() { memset(this, 0, sizeof(*this)); min = UINT32_MAX; }
+    void add(uint32_t us)
+    {
+        sum += us;
+        count++;
+        if (us > max) max = us;
+        if (us < min) min = us;
+        int k = 0;
+        while (k < NUM_HIST - 1 && us >= HIST_MS[k] * 1000) k++;
+        hist[k]++;
+    }
+    void print(const char* name) const
+    {
+        if (count == 0) return;
+        printf("  %s: min %lu us, avg %lu us, max %lu us\n", name, (unsigned long)min, (unsigned long)(sum / count), (unsigned long)max);
+    }
+    void print_hist() const
+    {
+        printf("  histogram:");
+        for (int k = 0; k < NUM_HIST; k++) {
+            if (k < NUM_HIST - 1) {
+                printf(" <%lums:%lu", (unsigned long)HIST_MS[k], (unsigned long)hist[k]);
+            } else {
+                printf(" >=%lums:%lu", (unsigned long)HIST_MS[k - 1], (unsigned long)hist[k]);
+            }
+        }
+        printf("\n");
+    }
+};
+
+static void _print_clock()
+{
+    unsigned delay;
+    bool bypass;
+    sdio_get_rx_timing(&delay, &bypass);
+    printf("SD clock %lu Hz, rx timing: delay %u, bypass %d\n", (unsigned long)sdio_get_clock_hz(), delay, bypass);
+}
+
+static void _print_info()
+{
+    const sdio_card_info_t* info = sdio_get_card_info();
+    const uint32_t* cid = info->cid;
+    char pnm[6] = {(char)(cid[0] & 0xff), (char)(cid[1] >> 24), (char)((cid[1] >> 16) & 0xff), (char)((cid[1] >> 8) & 0xff), (char)(cid[1] & 0xff), 0};
+    char oid[3] = {(char)((cid[0] >> 16) & 0xff), (char)((cid[0] >> 8) & 0xff), 0};
+    printf("Card: %s%s, %lu sectors (%lu MB), OCR %08lx, RCA %04x\n", info->v2 ? "v2 " : "v1 ", info->high_capacity ? "SDHC/SDXC" : "SDSC",
+           (unsigned long)info->sector_count, (unsigned long)(info->sector_count / 2048), (unsigned long)info->ocr, info->rca);
+    printf("CID: MID %02lx, OID %s, PNM %s, CID %08lx %08lx %08lx %08lx\n", (unsigned long)(cid[0] >> 24), oid, pnm,
+           (unsigned long)cid[0], (unsigned long)cid[1], (unsigned long)cid[2], (unsigned long)cid[3]);
+    printf("CSD: %08lx %08lx %08lx %08lx\n", (unsigned long)info->csd[0], (unsigned long)info->csd[1], (unsigned long)info->csd[2],
+           (unsigned long)info->csd[3]);
+}
+
+static void _init()
+{
+    uint64_t t0 = time_us_64();
+    int rc = sdio_init();
+    uint64_t t1 = time_us_64();
+    printf("sdio_init: %s (%lu ms)\n", sdio_result_str(rc), (unsigned long)((t1 - t0) / 1000));
+    _ready = (rc == SDIO_OK);
+    if (_ready) {
+        _print_info();
+        _print_clock();
+    }
+}
+
+static void _dump_sector0()
+{
+    int rc = sdio_read_blocks(_buf[0], 0, 1);
+    printf("read LBA 0: %s\n", sdio_result_str(rc));
+    if (rc) return;
+    const uint8_t* b = (const uint8_t*)_buf[0];
+    for (int ofs = 0x1b0; ofs < 0x200; ofs += 16) {
+        printf("%03x:", ofs);
+        for (int j = 0; j < 16; j++) printf(" %02x", b[ofs + j]);
+        printf("\n");
+    }
+}
+
+static void _scan_rx_timing()
+{
+    unsigned delay0;
+    bool bypass0;
+    sdio_get_rx_timing(&delay0, &bypass0);
+    printf("rx timing scan (20 x read 8 blocks at LBA 0 + CMD13 for each)\n");
+    for (int bypass = 0; bypass <= 1; bypass++) {
+        for (unsigned delay = 0; delay <= 3; delay++) {
+            sdio_set_rx_timing(delay, bypass);
+            int ok = 0, crc = 0, other = 0;
+            for (int t = 0; t < 20; t++) {
+                uint32_t st;
+                int rc = sdio_read_blocks(_buf[0], 0, 8);
+                if (rc == SDIO_OK) rc = sdio_get_card_status(&st);
+                if (rc == SDIO_OK) ok++;
+                else if (rc == SDIO_ERR_CRC) crc++;
+                else other++;
+            }
+            printf("  delay %u, bypass %d: ok %d, crc error %d, other error %d\n", delay, bypass, ok, crc, other);
+        }
+    }
+    sdio_set_rx_timing(delay0, bypass0);
+    printf("restored: ");
+    _print_clock();
+}
+
+static void _read_bench()
+{
+    const uint32_t total_blocks = 16 * 2048;  // 16 MB
+    stat_t lat;
+    lat.reset();
+    int errors = 0;
+    uint64_t t_start = time_us_64();
+    for (uint32_t lba = 0; lba < total_blocks; lba += _chunk_blocks) {
+        uint64_t t0 = time_us_64();
+        int rc = sdio_read_blocks(_buf[0], lba, _chunk_blocks);
+        lat.add((uint32_t)(time_us_64() - t0));
+        if (rc) {
+            if (errors < 5) printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            errors++;
+        }
+    }
+    uint64_t elapsed = time_us_64() - t_start;
+    printf("read 16 MB from LBA 0 (%lu blocks / command): %lu KB/s, errors %d\n", (unsigned long)_chunk_blocks,
+           (unsigned long)(16ull * 1024 * 1000000 / elapsed), errors);
+    lat.print("latency / command");
+}
+
+static void _write_bench()
+{
+    const sdio_card_info_t* info = sdio_get_card_info();
+    const uint32_t total_blocks = _write_mbytes * 2048;
+    const uint32_t lba_start = (info->sector_count / 2) & ~0x1fffu;  // middle of card, 4 MB aligned
+    printf("Write test DESTROYS data in LBA %lu - %lu (%lu MB). Press 'y' to continue: ", (unsigned long)lba_start,
+           (unsigned long)(lba_start + total_blocks - 1), (unsigned long)_write_mbytes);
+    int c = getchar_timeout_us(30 * 1000 * 1000);
+    printf("%c\n", c > 0 ? c : ' ');
+    if (c != 'y') {
+        printf("cancelled\n");
+        return;
+    }
+    _seed = (uint32_t)time_us_64();
+
+    stat_t setup, lat;
+    setup.reset();
+    lat.reset();
+    int errors = 0;
+    uint32_t worst_lba = 0;
+    _fill(_buf[0], lba_start, _chunk_blocks);
+    uint64_t t_start = time_us_64();
+    uint32_t k = 0;
+    for (uint32_t lba = lba_start; lba < lba_start + total_blocks; lba += _chunk_blocks, k++) {
+        uint32_t* buf = _buf[k & 1];
+        uint64_t t0 = time_us_64();
+        int rc = sdio_write_blocks_start(buf, lba, _chunk_blocks);
+        uint64_t t1 = time_us_64();
+        if (rc == SDIO_OK) {
+            // prepare next data while writing
+            if (lba + _chunk_blocks < lba_start + total_blocks) _fill(_buf[(k + 1) & 1], lba + _chunk_blocks, _chunk_blocks);
+            while ((rc = sdio_write_blocks_poll()) == SDIO_BUSY) {
+                tight_loop_contents();
+            }
+        }
+        uint64_t t2 = time_us_64();
+        setup.add((uint32_t)(t1 - t0));
+        if ((uint32_t)(t2 - t0) > lat.max) worst_lba = lba;
+        lat.add((uint32_t)(t2 - t0));
+        if (rc) {
+            if (errors < 5) printf("  write error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            errors++;
+            if (errors >= 20) break;
+            if (lba + _chunk_blocks < lba_start + total_blocks) _fill(_buf[(k + 1) & 1], lba + _chunk_blocks, _chunk_blocks);
+        }
+    }
+    uint64_t elapsed = time_us_64() - t_start;
+    printf("write %lu MB (%lu blocks / command): %lu KB/s, errors %d\n", (unsigned long)_write_mbytes, (unsigned long)_chunk_blocks,
+           (unsigned long)((uint64_t)_write_mbytes * 1024 * 1000000 / elapsed), errors);
+    setup.print("start (CPU blocked)");
+    lat.print("latency / command  ");
+    printf("  worst latency at LBA %lu\n", (unsigned long)worst_lba);
+    lat.print_hist();
+
+    // verify
+    int mismatch = 0, rerr = 0;
+    t_start = time_us_64();
+    for (uint32_t lba = lba_start; lba < lba_start + total_blocks; lba += _chunk_blocks) {
+        int rc = sdio_read_blocks(_buf[0], lba, _chunk_blocks);
+        if (rc) {
+            if (rerr < 5) printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            rerr++;
+            continue;
+        }
+        for (uint32_t b = 0; b < _chunk_blocks; b++) {
+            for (uint32_t i = 0; i < SDIO_BLOCK_SIZE / 4; i++) {
+                if (_buf[0][b * (SDIO_BLOCK_SIZE / 4) + i] != _pattern(lba + b, i)) {
+                    if (mismatch < 5) {
+                        printf("  mismatch at LBA %lu word %lu: %08lx (exp %08lx)\n", (unsigned long)(lba + b), (unsigned long)i,
+                               (unsigned long)_buf[0][b * (SDIO_BLOCK_SIZE / 4) + i], (unsigned long)_pattern(lba + b, i));
+                    }
+                    mismatch++;
+                    break;
+                }
+            }
+        }
+    }
+    elapsed = time_us_64() - t_start;
+    printf("verify: %lu KB/s, mismatched blocks %d, read errors %d -> %s\n",
+           (unsigned long)((uint64_t)_write_mbytes * 1024 * 1000000 / elapsed), mismatch, rerr,
+           (mismatch == 0 && rerr == 0 && errors == 0) ? "PASS" : "FAIL");
+}
+
+static void _print_errors()
+{
+    const sdio_error_count_t* e = sdio_get_error_count();
+    printf("errors: cmd timeout %lu, cmd crc %lu, read crc %lu, write crc status %lu, data timeout %lu\n",
+           (unsigned long)e->cmd_timeout, (unsigned long)e->cmd_crc_error, (unsigned long)e->read_crc_error,
+           (unsigned long)e->write_crc_status_error, (unsigned long)e->data_timeout);
+    if (_ready) {
+        uint32_t st;
+        int rc = sdio_get_card_status(&st);
+        printf("CMD13: %s, status %08lx (state %lu)\n", sdio_result_str(rc), (unsigned long)st, (unsigned long)((st >> 9) & 0xf));
+    }
+}
+
+static void _help()
+{
+    printf("\n=== pico_sdio test ===\n");
+    printf("sys clock %lu Hz, pins CLK %d, CMD %d, DAT0-3 %d-%d (PIO%d)\n", (unsigned long)clock_get_hz(clk_sys), SDIO_CLK_PIN, SDIO_CMD_PIN,
+           SDIO_DAT0_PIN, SDIO_DAT0_PIN + 3, PIO_NUM(SDIO_PIO));
+    printf("chunk %lu blocks, write size %lu MB\n", (unsigned long)_chunk_blocks, (unsigned long)_write_mbytes);
+    printf(" i: init card\n");
+    printf(" d: dump end of LBA 0 (partition table)\n");
+    printf(" s: scan rx timing\n");
+    printf(" 0-3: rx delay (keep bypass), b: toggle input sync bypass\n");
+    printf(" c: next clock divider\n");
+    printf(" k: next chunk size (8 / 16 / 32 / 64 blocks)\n");
+    printf(" m: next write size (16 / 64 / 256 / 1024 MB)\n");
+    printf(" r: read benchmark (16 MB from LBA 0)\n");
+    printf(" w: write benchmark + verify (DESTRUCTIVE, middle of card)\n");
+    printf(" e: error counters and card status\n");
+    printf(" h: help\n");
+}
+
+int main()
+{
+    // disconnect pins wired to DAT0 / DAT3 through resistors
+    for (uint pin : PROTECT_PINS) {
+        gpio_set_function(pin, GPIO_FUNC_NULL);
+        gpio_disable_pulls(pin);
+    }
+
+    stdio_init_all();
+    while (!stdio_usb_connected()) sleep_ms(100);
+    sleep_ms(500);
+    _help();
+
+    int clk_idx = 0;
+    while (true) {
+        int c = getchar_timeout_us(100 * 1000);
+        if (c == PICO_ERROR_TIMEOUT) continue;
+        if (c != 'i' && c != 'h' && !_ready && c != '\r' && c != '\n') {
+            printf("card not initialized ('i')\n");
+            continue;
+        }
+        switch (c) {
+            case 'i': _init(); clk_idx = 0; break;
+            case 'd': _dump_sector0(); break;
+            case 's': _scan_rx_timing(); break;
+            case '0': case '1': case '2': case '3': {
+                bool bypass;
+                sdio_get_rx_timing(nullptr, &bypass);
+                sdio_set_rx_timing((unsigned)(c - '0'), bypass);
+                _print_clock();
+                break;
+            }
+            case 'b': {
+                unsigned delay;
+                bool bypass;
+                sdio_get_rx_timing(&delay, &bypass);
+                sdio_set_rx_timing(delay, !bypass);
+                _print_clock();
+                break;
+            }
+            case 'c':
+                clk_idx = (clk_idx + 1) % NUM_CLK_OPTIONS;
+                sdio_set_clock_divider(CLK_OPTIONS[clk_idx].div_int, CLK_OPTIONS[clk_idx].div_frac);
+                _print_clock();
+                break;
+            case 'k':
+                _chunk_blocks = (_chunk_blocks >= BUF_BLOCKS) ? 8 : _chunk_blocks * 2;
+                printf("chunk %lu blocks\n", (unsigned long)_chunk_blocks);
+                break;
+            case 'm':
+                _write_mbytes = (_write_mbytes >= 1024) ? 16 : _write_mbytes * 4;
+                printf("write size %lu MB\n", (unsigned long)_write_mbytes);
+                break;
+            case 'r': _read_bench(); break;
+            case 'w': _write_bench(); break;
+            case 'e': _print_errors(); break;
+            case 'h': _help(); break;
+            default: break;
+        }
+    }
+    return 0;
+}

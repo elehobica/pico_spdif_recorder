@@ -1,0 +1,90 @@
+# pico_sdio (PoC)
+
+SD card driver in 4-bit SD bus mode with PIO and DMA, for RP2040 / RP2350.
+Proof of concept to replace SPI access of microSD. It is not used by the recorder firmware yet.
+
+- one card, 4-bit bus only, Default Speed (up to 25 MHz SD clock)
+- SDSC (Ver 1.x / 2.0) and SDHC / SDXC
+- multiple block read and write; async write so that the CPU can do other work during transfer
+- CRC check of command responses, read data (CRC16 of each DAT line) and write CRC status
+
+## Pins
+
+| SD pin | Default GPIO | Macro |
+|---|---|---|
+| CLK | GP2 | `SDIO_CLK_PIN` |
+| CMD | GP3 | `SDIO_CMD_PIN` |
+| DAT0 - DAT3 | GP8 - GP11 (consecutive) | `SDIO_DAT0_PIN` |
+
+`SDIO_PIO` (default `pio1`) selects the PIO block. The driver claims 3 state machines and 30 instruction slots of it, and 4 DMA channels by `dma_claim_unused_channel()`.
+
+### Wiring for both SPI and SDIO firmware
+
+CLK and CMD are shared with SPI SCK (GP2) and MOSI (GP3). DAT0 and DAT3 are also wired to SPI MISO (GP4) and CS (GP5) through series resistors of 220 to 330 Ohm, placed near the branch point. They limit the current if both GPIOs drive opposite levels by a firmware bug, and isolate the capacitance of the branch GPIOs from the SDIO lines.
+
+- Pull up CMD and DAT0-3 with about 10 kOhm. DAT3 must be high at CMD0, otherwise the card enters SPI mode. The driver disconnects the internal pull-up of the card on DAT3 (ACMD42)
+- SDIO firmware must keep GP4 / GP5 disconnected (`GPIO_FUNC_NULL`, no pulls), as the test program does at boot
+
+## API
+
+See `sdio_card.h`. Data buffers must be 4-byte aligned.
+
+```c
+sdio_init();                                   // identify card, 4-bit bus, raise clock
+sdio_read_blocks(buf, lba, count);             // blocking
+sdio_write_blocks(buf, lba, count);            // blocking
+sdio_write_blocks_start(buf, lba, count);      // async, count <= SDIO_MAX_BLOCKS (64)
+while (sdio_write_blocks_poll() == SDIO_BUSY) { /* other work */ }
+```
+
+`sdio_write_blocks_start()` calculates CRC16 of all blocks on the CPU (in RAM), sends CMD24 / CMD25 and starts DMA. Transfer, CRC status and busy wait between blocks run on PIO + DMA without the CPU. `sdio_write_blocks_poll()` sends CMD12 after multiple blocks and returns `SDIO_OK` when the card is no longer busy.
+
+## Design
+
+- `sdio_clk` toggles CLK and IRQ flag 7 every PIO cycle, so one SD clock is 2 PIO cycles. `sdio_cmd_dat` (CMD and DAT state machines) syncs to the flag by `wait 0 irq 7` and then runs 2 instruction loops per bit, in lockstep with the clock. All state machines use the same clock divider
+- `sdio_cmd_dat` is driven by 16-bit tokens: `jmp <state>`, or `jmp inline` followed by any instruction (`out exec`). Loop counters are loaded by inline `out x, 16` / `out y, 16`
+- Commands are written to the CMD state machine by the CPU (with interrupts disabled so that the stream does not run dry in the middle of a command)
+- Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
+- Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
+- Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (one step is half an SD clock), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. Not verified on hardware
+
+## Test program (`test/`)
+
+Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_sdio_test/pico_sdio_test.uf2` for Pico, `build2_sdio_test/pico_sdio_test.uf2` for Pico 2). Connect by USB serial and type commands (`h` for help):
+
+| Key | Function |
+|---|---|
+| `i` | init card, show CID / CSD, clock |
+| `d` | dump end of LBA 0 (partition table) |
+| `s` | scan rx timing (delay 0-3, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
+| `0`-`3`, `b` | set rx delay, toggle input sync bypass |
+| `c` | next clock divider (3, 4, 6, 2.5, 10) |
+| `k` | next chunk size (blocks per command: 8 / 16 / 32 / 64) |
+| `m` | next write size (16 / 64 / 256 / 1024 MB) |
+| `r` | read benchmark (16 MB from LBA 0, non-destructive) |
+| `w` | write benchmark and verify, **destroys data** in the middle of the card (asks `y`) |
+| `e` | error counters and card status (CMD13) |
+
+The write benchmark uses two buffers and prepares the next data while the current write is running. It shows time of `sdio_write_blocks_start()` (CPU blocked, mostly CRC calculation), latency of each command until the card is not busy, its histogram and the LBA of the worst latency.
+
+Host test of the CRC functions: `gcc -O2 -Wall -I.. test/crc_host_test.c -o crc_host_test && ./crc_host_test` (in `lib/pico_sdio/test`, `-I..` points to this folder).
+
+## Status and open points
+
+- Built for Pico and Pico 2. Not tested on hardware yet
+- Unverified points to check on hardware:
+  - sampling phase (`s` command) at each clock divider
+  - CRC status token timing after the end bit of write data, and that busy starts within 16 clocks after the CRC status token
+  - "OUT EXEC" honors delay cycles of the executed instruction (used for the 16-clock wait)
+- No retry. On error, DMA is aborted, the DAT state machine is reset and CMD12 is sent
+- Not done yet: High Speed mode (CMD6), FatFs diskio, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
+
+## References
+
+- SD Physical Layer Simplified Specification (SD Association)
+- RP2040 / RP2350 datasheets
+- pico-extras `src/rp2_common/pico_sd_card` and `test/sd_test` (BSD-3-Clause, Raspberry Pi), commit 52fd7a7
+
+## License
+
+BSD-2-Clause. `sdio.pio` and the structure of `sdio_card.c` are based on pico_sd_card of pico-extras (Copyright (c) 2020 Raspberry Pi (Trading) Ltd., BSD-3-Clause).

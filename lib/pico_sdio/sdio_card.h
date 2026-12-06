@@ -104,6 +104,9 @@ int sdio_get_card_status(uint32_t* status);
 
 const sdio_error_count_t* sdio_get_error_count(void);
 
+// index of the last command sent (to find which step of sdio_init() failed)
+uint8_t sdio_get_last_cmd(void);
+
 #ifdef __cplusplus
 }
 #endif

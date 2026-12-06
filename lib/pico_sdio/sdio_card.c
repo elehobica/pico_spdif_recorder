@@ -77,6 +77,7 @@ static uint8_t _div_frac = 0;
 static unsigned _rx_delay = 0;
 static bool _rx_bypass = false;
 static uint32_t _busy_min_us = 0;  // wait before checking busy on DAT0
+static uint8_t _last_cmd = 0;
 
 // DMA control blocks: read_addr, write_addr, trans_count, ctrl_trig
 static uint32_t _ctrl_blocks[(4 * SDIO_MAX_BLOCKS + 1) * 4];
@@ -312,6 +313,7 @@ void sdio_get_rx_timing(unsigned* delay, bool* bypass)
 //  resp: R2: 4 words (register bits 127:0), others: 1 word (bits 39:8 of response)
 static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp)
 {
+    _last_cmd = idx;
     const uint resp_bits = (rt == RESP_NONE) ? 0 : (rt == RESP_R2) ? 135 : 47;  // sampled bits after start bit
     uint8_t c[6] = {(uint8_t)(0x40u | idx), (uint8_t)(arg >> 24), (uint8_t)(arg >> 16), (uint8_t)(arg >> 8), (uint8_t)arg, 0};
     c[5] = (uint8_t)((sdio_crc7(c, 5) << 1) | 1u);
@@ -511,6 +513,11 @@ const sdio_card_info_t* sdio_get_card_info(void)
 const sdio_error_count_t* sdio_get_error_count(void)
 {
     return &_err;
+}
+
+uint8_t sdio_get_last_cmd(void)
+{
+    return _last_cmd;
 }
 
 const char* sdio_result_str(int result)

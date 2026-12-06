@@ -64,6 +64,7 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | `r` | read benchmark (16 MB from LBA 0, non-destructive) |
 | `w` | write benchmark and verify, **destroys data** in the middle of the card (asks `y`) |
 | `e` | error counters and card status (CMD13) |
+| `p` | levels, functions and pulls of GP2-5, GP8-11 (also before init) |
 
 The write benchmark uses two buffers and prepares the next data while the current write is running. It shows time of `sdio_write_blocks_start()` (CPU blocked, mostly CRC calculation), latency of each command until the card is not busy, its histogram and the LBA of the worst latency.
 

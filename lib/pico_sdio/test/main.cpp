@@ -119,6 +119,9 @@ static void _init()
     uint64_t t1 = time_us_64();
     printf("sdio_init: %s (%lu ms)\n", sdio_result_str(rc), (unsigned long)((t1 - t0) / 1000));
     _ready = (rc == SDIO_OK);
+    if (!_ready) {
+        printf("last command: CMD%u\n", sdio_get_last_cmd());
+    }
     if (_ready) {
         _print_info();
         _print_clock();
@@ -282,6 +285,18 @@ static void _print_errors()
     }
 }
 
+// levels of SD pins and pins wired through resistors (input is readable whatever the function is)
+static void _print_pins()
+{
+    static constexpr uint PINS[] = {2, 3, 4, 5, 8, 9, 10, 11};
+    static constexpr const char* NAMES[] = {"CLK", "CMD", "(DAT0)", "(DAT3)", "DAT0", "DAT1", "DAT2", "DAT3"};
+    for (size_t i = 0; i < sizeof(PINS) / sizeof(PINS[0]); i++) {
+        const uint pin = PINS[i];
+        printf(" GP%-2u %-6s: %d (func %d, pull %s)\n", pin, NAMES[i], gpio_get(pin) ? 1 : 0, (int)gpio_get_function(pin),
+               gpio_is_pulled_up(pin) ? "up" : gpio_is_pulled_down(pin) ? "down" : "none");
+    }
+}
+
 static void _help()
 {
     printf("\n=== pico_sdio test ===\n");
@@ -298,6 +313,7 @@ static void _help()
     printf(" r: read benchmark (16 MB from LBA 0)\n");
     printf(" w: write benchmark + verify (DESTRUCTIVE, middle of card)\n");
     printf(" e: error counters and card status\n");
+    printf(" p: pin levels (without card init)\n");
     printf(" h: help\n");
 }
 
@@ -318,7 +334,7 @@ int main()
     while (true) {
         int c = getchar_timeout_us(100 * 1000);
         if (c == PICO_ERROR_TIMEOUT) continue;
-        if (c != 'i' && c != 'h' && !_ready && c != '\r' && c != '\n') {
+        if (c != 'i' && c != 'h' && c != 'p' && !_ready && c != '\r' && c != '\n') {
             printf("card not initialized ('i')\n");
             continue;
         }
@@ -357,6 +373,7 @@ int main()
             case 'r': _read_bench(); break;
             case 'w': _write_bench(); break;
             case 'e': _print_errors(); break;
+            case 'p': _print_pins(); break;
             case 'h': _help(); break;
             default: break;
         }

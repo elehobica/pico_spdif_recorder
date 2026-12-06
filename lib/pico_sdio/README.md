@@ -24,6 +24,7 @@ CLK and CMD are shared with SPI SCK (GP2) and MOSI (GP3). DAT0 and DAT3 are also
 
 - Pull up CMD and DAT0-3 with about 10 kOhm. DAT3 must be high at CMD0, otherwise the card enters SPI mode. The driver disconnects the internal pull-up of the card on DAT3 (ACMD42)
 - SDIO firmware must keep GP4 / GP5 disconnected (`GPIO_FUNC_NULL`, no pulls), as the test program does at boot
+- Once the card has been accessed in SPI mode (e.g. by the SPI firmware), it stays in SPI mode until power off and doesn't respond in SD bus mode (`sdio_init` fails with TIMEOUT). Turn the power off and on (including the card) after switching from SPI firmware to SDIO firmware; reset or BOOTSEL alone doesn't power cycle the card
 
 ## API
 

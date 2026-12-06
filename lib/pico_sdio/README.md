@@ -85,11 +85,12 @@ Host test of the CRC functions (in `lib/pico_sdio/test`, `-I..` points to `lib/p
   |---|---|---|
   | `r` read 16 MB by 64 blocks | 7037 KB/s | - |
   | `w` write 64 MB by 64 blocks | 5684 KB/s, latency max 40 ms | - |
+  | `w` write 1024 MB by 64 blocks (3 times after power on) | 6153 KB/s, latency avg 5.2 ms, max 40.2 ms (10 of 32768 commands in 20 - 50 ms) | - |
   | `f` FatFs write by 512 bytes | 395 KB/s, latency min 1244 us | 405 KB/s, min 1227 us |
   | `f` FatFs read by 512 bytes | 2902 KB/s, latency min 167 us | 1617 KB/s, min 289 us |
 
   Write by 512 bytes is limited by programming time of the card (about 1.2 ms for each single block write) in both interfaces
-- Not tested yet: Pico 2, other cards, SD clock 25 MHz (divider 2.5), long write for the worst latency
+- Not tested yet: Pico 2, other cards, SD clock 25 MHz (divider 2.5)
 - No retry. On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, the card state is checked by CMD13, CMD12 is sent if the card is in data / rcv state (or the state is unknown) and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. CMD13 also clears the error bits of card status reported for the failed command (e.g. COM_CRC_ERROR, ILLEGAL_COMMAND); otherwise the next command would fail with them. The test program shows the details by `sdio_get_recover_info()`. `sdio_init()` (CMD0) also recovers the card from any state
 - Not done yet: High Speed mode (CMD6), use in the recorder firmware, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
 

@@ -21,6 +21,9 @@
 #ifndef SDIO_DISKIO_STAGE_BLOCKS
 #define SDIO_DISKIO_STAGE_BLOCKS 8  // blocks of the staging buffer for buffers not aligned to 4 bytes
 #endif
+#ifndef SDIO_DISKIO_RETRY
+#define SDIO_DISKIO_RETRY 2  // retries of a read / write command on error (e.g. CRC error)
+#endif
 
 static DSTATUS _stat = STA_NOINIT;
 // FatFs passes the user buffer directly for whole sectors, which is not aligned to 4 bytes if the
@@ -31,15 +34,35 @@ static uint32_t _stage[SDIO_DISKIO_STAGE_BLOCKS * SDIO_BLOCK_SIZE / 4];
 DSTATUS sdio_disk_initialize(BYTE drv)
 {
     if (drv) return STA_NOINIT;
-    // keep the current clock / rx timing if the card is already initialized
+    // keep the current clock / rx timing if the card is already initialized and calibrated,
+    // otherwise initialize and calibrate rx timing (the staging buffer is used as work area)
     uint32_t status;
-    if (sdio_get_card_status(&status) == SDIO_OK || sdio_init() == SDIO_OK) {
+    if ((sdio_get_rx_calib_pass() != 0 && sdio_get_card_status(&status) == SDIO_OK) ||
+        (sdio_init() == SDIO_OK && sdio_calibrate_rx_timing(_stage, SDIO_DISKIO_STAGE_BLOCKS) == SDIO_OK)) {
         _stat &= ~STA_NOINIT;
     } else {
         _stat = STA_NOINIT;
     }
     return _stat;
 }
+
+static int _read(void* buf, uint32_t sector, uint32_t count)
+{
+    int rc;
+    int retry = SDIO_DISKIO_RETRY;
+    while ((rc = sdio_read_blocks(buf, sector, count)) != SDIO_OK && rc != SDIO_ERR_STATE && rc != SDIO_ERR_PARAM && retry-- > 0) {}
+    return rc;
+}
+
+#if FF_FS_READONLY == 0
+static int _write(const void* buf, uint32_t sector, uint32_t count)
+{
+    int rc;
+    int retry = SDIO_DISKIO_RETRY;
+    while ((rc = sdio_write_blocks(buf, sector, count)) != SDIO_OK && rc != SDIO_ERR_STATE && rc != SDIO_ERR_PARAM && retry-- > 0) {}
+    return rc;
+}
+#endif
 
 DSTATUS sdio_disk_status(BYTE drv)
 {
@@ -52,11 +75,11 @@ DRESULT sdio_disk_read(BYTE drv, BYTE* buff, LBA_t sector, UINT count)
     if (drv || count == 0) return RES_PARERR;
     if (_stat & STA_NOINIT) return RES_NOTRDY;
     if (((uintptr_t)buff & 3u) == 0) {
-        return sdio_read_blocks(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
+        return _read(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
     }
     while (count > 0) {
         const UINT n = (count < SDIO_DISKIO_STAGE_BLOCKS) ? count : SDIO_DISKIO_STAGE_BLOCKS;
-        if (sdio_read_blocks(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
+        if (_read(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
         memcpy(buff, _stage, n * SDIO_BLOCK_SIZE);
         buff += n * SDIO_BLOCK_SIZE;
         sector += n;
@@ -72,12 +95,12 @@ DRESULT sdio_disk_write(BYTE drv, const BYTE* buff, LBA_t sector, UINT count)
     if (drv || count == 0) return RES_PARERR;
     if (_stat & STA_NOINIT) return RES_NOTRDY;
     if (((uintptr_t)buff & 3u) == 0) {
-        return sdio_write_blocks(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
+        return _write(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
     }
     while (count > 0) {
         const UINT n = (count < SDIO_DISKIO_STAGE_BLOCKS) ? count : SDIO_DISKIO_STAGE_BLOCKS;
         memcpy(_stage, buff, n * SDIO_BLOCK_SIZE);
-        if (sdio_write_blocks(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
+        if (_write(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
         buff += n * SDIO_BLOCK_SIZE;
         sector += n;
         count -= n;

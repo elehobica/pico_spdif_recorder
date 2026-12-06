@@ -183,7 +183,12 @@ static void _print_card_info()
 {
     printf(" card info: %s %7.2f GB (GB = 1E9 Bytes)\r\n", _fs_type_name(), card_size_gb);
     if (diskio_get_if() == DISKIO_IF_SDIO) {
-        printf(" card interface: SDIO 4-bit %5.2f MHz\r\n", sdio_get_clock_hz() * 1e-6);
+        unsigned delay;
+        bool bypass;
+        sdio_get_rx_timing(&delay, &bypass);
+        // passed: bit i for rx timing index i = delay * 2 + bypass
+        printf(" card interface: SDIO 4-bit %5.2f MHz (rx delay %u, bypass %d, passed 0x%x)\r\n", sdio_get_clock_hz() * 1e-6, delay,
+               bypass ? 1 : 0, sdio_get_rx_calib_pass());
     } else {
         printf(" card interface: SPI %5.2f MHz\r\n", pico_fatfs_get_clk_fast_freq() * 1e-6);
     }

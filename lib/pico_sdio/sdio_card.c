@@ -41,6 +41,7 @@
 #define BUSY_TIMEOUT_US      500000u    // R1b busy
 #define READ_TIMEOUT_US      500000u
 #define WRITE_TIMEOUT_US     500000u    // between CRC status tokens
+#define CALIB_REPEATS        4u         // reads of each area for each rx timing setting
 
 #define R1_ERROR_MASK        0xfdf98008u  // error bits of card status (CARD_IS_LOCKED excluded)
 
@@ -81,6 +82,7 @@ static uint32_t _busy_min_us = 0;  // wait before checking busy on DAT0
 static uint8_t _last_cmd = 0;
 static uint32_t _last_r1 = 0xffffffffu;  // response (bits 39:8) of the last command, all 1 if not received
 static sdio_recover_info_t _rec_info;
+static uint8_t _rx_calib_pass = 0;  // bit i: rx timing index i passed in the last calibration
 static uint32_t _w_dbg_received = 0;  // status words received when the last write error happened
 static uint32_t _w_dbg_count = 0;     // blocks of the write
 
@@ -188,6 +190,7 @@ static int _wait_dat0_high(uint32_t timeout_us)
 }
 
 static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp);
+static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n);
 
 // abort data transfer and bring the card back to transfer state
 //  The card may have accepted the read / write command even if its response could not be received
@@ -475,6 +478,7 @@ int sdio_init(void)
         _wstate = WST_IDLE;
     }
     _card_ready = false;
+    _rx_calib_pass = 0;
     memset(&_info, 0, sizeof(_info));
 
     sdio_set_clock_divider((uint16_t)((clock_get_hz(clk_sys) + 2 * INIT_CLK_HZ - 1) / (2 * INIT_CLK_HZ)), 0);
@@ -554,6 +558,79 @@ int sdio_init(void)
     sdio_set_rx_timing(SDIO_RX_DELAY_DEFAULT, SDIO_RX_BYPASS_DEFAULT);
     _card_ready = true;
     return SDIO_OK;
+}
+
+// rx timing index = delay * 2 + bypass, in order of sampling time (see README)
+static inline void _set_rx_timing_index(unsigned idx)
+{
+    sdio_set_rx_timing(idx >> 1, (idx & 1u) != 0);
+}
+
+int sdio_calibrate_rx_timing(void* work, uint32_t work_blocks)
+{
+    if (!_card_ready || _wstate != WST_IDLE) return SDIO_ERR_STATE;
+    if (work == NULL || ((uintptr_t)work & 3u) || work_blocks == 0) return SDIO_ERR_PARAM;
+    const uint32_t blocks = work_blocks < SDIO_MAX_BLOCKS ? work_blocks : SDIO_MAX_BLOCKS;
+    const unsigned def = SDIO_RX_DELAY_DEFAULT * 2 + (SDIO_RX_BYPASS_DEFAULT ? 1 : 0);
+    const sdio_error_count_t err = _err;  // failures are expected here, not counted
+
+    // areas to read: LBA 0 and the first partition (boot sector and following) found in the MBR
+    // read with the default setting, for more varied data than the partition table alone
+    uint32_t lbas[2] = {0, 0};
+    uint32_t num_lbas = 1;
+    _set_rx_timing_index(def);
+    if (_read_chunk((uint32_t*)work, 0, 1) == SDIO_OK) {
+        const uint8_t* b = (const uint8_t*)work;
+        const uint32_t start = (uint32_t)b[454] | ((uint32_t)b[455] << 8) | ((uint32_t)b[456] << 16) | ((uint32_t)b[457] << 24);
+        if (b[510] == 0x55 && b[511] == 0xaa && b[450] != 0 && start != 0 && start + blocks <= _info.sector_count) {
+            lbas[num_lbas++] = start;
+        }
+    }
+
+    uint8_t pass = 0;
+    for (unsigned i = 0; i < SDIO_RX_TIMING_NUM; i++) {
+        _set_rx_timing_index(i);
+        bool ok = true;
+        for (uint32_t r = 0; ok && r < CALIB_REPEATS; r++) {
+            for (uint32_t k = 0; ok && k < num_lbas; k++) {
+                ok = (_read_chunk((uint32_t*)work, lbas[k], blocks) == SDIO_OK);
+            }
+        }
+        if (ok) pass |= (uint8_t)(1u << i);
+    }
+    _err = err;
+    _rx_calib_pass = pass;
+
+    // center of the longest run of passing settings (the one nearer to the default if two)
+    int run_s = -1, run_len = 0;
+    for (int s = 0; s < SDIO_RX_TIMING_NUM;) {
+        if (!((pass >> s) & 1u)) {
+            s++;
+            continue;
+        }
+        int e = s;
+        while (e + 1 < SDIO_RX_TIMING_NUM && ((pass >> (e + 1)) & 1u)) e++;
+        if (e - s + 1 > run_len) {
+            run_s = s;
+            run_len = e - s + 1;
+        }
+        s = e + 1;
+    }
+    if (run_len == 0) {
+        _set_rx_timing_index(def);
+        return SDIO_ERR_CRC;
+    }
+    const int lo = (2 * run_s + run_len - 1) / 2;
+    const int hi = (2 * run_s + run_len) / 2;
+    const int d_lo = (lo > (int)def) ? lo - (int)def : (int)def - lo;
+    const int d_hi = (hi > (int)def) ? hi - (int)def : (int)def - hi;
+    _set_rx_timing_index((unsigned)((d_hi < d_lo) ? hi : lo));
+    return SDIO_OK;
+}
+
+uint8_t sdio_get_rx_calib_pass(void)
+{
+    return _rx_calib_pass;
 }
 
 const sdio_card_info_t* sdio_get_card_info(void)

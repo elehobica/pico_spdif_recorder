@@ -86,6 +86,18 @@ uint32_t sdio_get_clock_hz(void);
 void sdio_set_rx_timing(unsigned delay, bool bypass);
 void sdio_get_rx_timing(unsigned* delay, bool* bypass);
 
+// number of rx timing settings: index = delay * 2 + bypass, in order of sampling time
+#define SDIO_RX_TIMING_NUM 4
+// calibrate rx timing at the current clock (call after sdio_init() or a clock change):
+//   reads LBA 0 and the first partition (found in the MBR) several times with each setting,
+//   passes if all reads have no error (CRC of data and responses), and selects the center of
+//   the passing settings. work: buffer aligned to 4 bytes of work_blocks * 512 bytes (8 or more
+//   recommended, up to SDIO_MAX_BLOCKS used). Returns SDIO_ERR_CRC if no setting passed (default
+//   setting kept). Takes roughly 20 ms at 25 MHz if all pass (estimate), longer with failures
+int sdio_calibrate_rx_timing(void* work, uint32_t work_blocks);
+// settings passed in the last calibration (bit i: index i), 0 if not calibrated since sdio_init()
+uint8_t sdio_get_rx_calib_pass(void);
+
 // read blocks (blocking), count is not limited
 int sdio_read_blocks(void* buf, uint32_t lba, uint32_t count);
 

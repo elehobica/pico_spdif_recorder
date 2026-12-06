@@ -99,6 +99,20 @@ static void _print_clock()
     printf("SD clock %lu Hz, rx timing: delay %u, bypass %d\n", (unsigned long)sdio_get_clock_hz(), delay, bypass);
 }
 
+// calibrate rx timing at the current clock and show passed settings (index = delay * 2 + bypass)
+static void _calibrate()
+{
+    uint64_t t0 = time_us_64();
+    int rc = sdio_calibrate_rx_timing(_buf[0], 8);
+    uint64_t t1 = time_us_64();
+    const uint8_t pass = sdio_get_rx_calib_pass();
+    printf("rx timing calibration: %s (%lu ms), passed:", sdio_result_str(rc), (unsigned long)((t1 - t0) / 1000));
+    for (unsigned i = 0; i < SDIO_RX_TIMING_NUM; i++) {
+        if ((pass >> i) & 1u) printf(" (delay %u, bypass %u)", i >> 1, i & 1u);
+    }
+    printf("%s\n", pass ? "" : " none");
+}
+
 static void _print_info()
 {
     const sdio_card_info_t* info = sdio_get_card_info();
@@ -125,6 +139,7 @@ static void _init()
     }
     if (_ready) {
         _print_info();
+        _calibrate();
         _print_clock();
     }
 }
@@ -337,6 +352,7 @@ static void _help()
     printf(" i: init card\n");
     printf(" d: dump end of LBA 0 (partition table)\n");
     printf(" s: scan rx timing\n");
+    printf(" a: calibrate rx timing (also done by i and c)\n");
     printf(" 0-1: rx delay (keep bypass), b: toggle input sync bypass\n");
     printf(" c: next clock divider\n");
     printf(" k: next chunk size (1 / 8 / 16 / 32 / 64 blocks)\n");
@@ -374,6 +390,7 @@ int main()
             case 'i': _init(); clk_idx = -1; break;
             case 'd': _dump_sector0(); break;
             case 's': _scan_rx_timing(); break;
+            case 'a': _calibrate(); _print_clock(); break;
             case '0': case '1': {
                 bool bypass;
                 sdio_get_rx_timing(nullptr, &bypass);
@@ -392,6 +409,7 @@ int main()
             case 'c':
                 clk_idx = (clk_idx + 1) % NUM_CLK_OPTIONS;
                 sdio_set_clock_divider(CLK_OPTIONS[clk_idx].div_int, CLK_OPTIONS[clk_idx].div_frac);
+                _calibrate();
                 _print_clock();
                 break;
             case 'k':

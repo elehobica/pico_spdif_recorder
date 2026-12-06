@@ -78,6 +78,8 @@ static unsigned _rx_delay = 0;
 static bool _rx_bypass = false;
 static uint32_t _busy_min_us = 0;  // wait before checking busy on DAT0
 static uint8_t _last_cmd = 0;
+static uint32_t _w_dbg_received = 0;  // status words received when the last write error happened
+static uint32_t _w_dbg_count = 0;     // blocks of the write
 
 // DMA control blocks: read_addr, write_addr, trans_count, ctrl_trig
 static uint32_t _ctrl_blocks[(4 * SDIO_MAX_BLOCKS + 1) * 4];
@@ -534,6 +536,13 @@ uint8_t sdio_get_last_cmd(void)
     return _last_cmd;
 }
 
+const uint32_t* sdio_get_write_error_info(uint32_t* received, uint32_t* count)
+{
+    if (received) *received = _w_dbg_received;
+    if (count) *count = _w_dbg_count;
+    return _status_buf;
+}
+
 const char* sdio_result_str(int result)
 {
     switch (result) {
@@ -643,6 +652,8 @@ int sdio_write_blocks_start(const void* buf, uint32_t lba, uint32_t count)
     if (!_card_ready || _wstate != WST_IDLE) return SDIO_ERR_STATE;
     if (((uintptr_t)buf & 3u) || count == 0 || count > SDIO_MAX_BLOCKS) return SDIO_ERR_PARAM;
     const uint32_t* data = (const uint32_t*)buf;
+    _w_dbg_received = 0;
+    _w_dbg_count = count;
 
     for (uint32_t i = 0; i < count; i++) {
         sdio_crc16_4bit(data + i * (SDIO_BLOCK_SIZE / 4), SDIO_BLOCK_SIZE / 4, &_crc_buf[i * 2]);
@@ -742,6 +753,8 @@ int sdio_write_blocks_poll(void)
     return _w_result;
 
 abort:
+    _w_dbg_received = (uint32_t)(dma_hw->ch[_dma_rx].write_addr - (uintptr_t)_status_buf) / 4;
+    _w_dbg_count = _w_count;
     _recover_data();
     _wstate = WST_IDLE;
     return _w_result;

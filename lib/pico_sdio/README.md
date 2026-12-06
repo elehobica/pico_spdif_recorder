@@ -62,7 +62,7 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | `s` | scan rx timing (delay 0-1, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
 | `0`-`1`, `b` | set rx delay, toggle input sync bypass |
 | `c` | next clock divider (3, 4, 6, 2.5, 10) |
-| `k` | next chunk size (blocks per command: 8 / 16 / 32 / 64) |
+| `k` | next chunk size (blocks per command: 1 / 8 / 16 / 32 / 64; 1 uses CMD24 as FatFs does for 512 bytes access) |
 | `m` | next write size (16 / 64 / 256 / 1024 MB) |
 | `r` | read benchmark (16 MB from LBA 0, non-destructive) |
 | `w` | write benchmark and verify, **destroys data** in the middle of the card (asks `y`) |
@@ -70,7 +70,7 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | `e` | error counters and card status (CMD13) |
 | `p` | levels, functions and pulls of GP2-5, GP8-11 (also before init) |
 
-The write benchmark uses two buffers and prepares the next data while the current write is running. It shows time of `sdio_write_blocks_start()` (CPU blocked, mostly CRC calculation), latency of each command until the card is not busy, its histogram and the LBA of the worst latency.
+The write benchmark uses two buffers and prepares the next data while the current write is running. It shows time of `sdio_write_blocks_start()` (CPU blocked, mostly CRC calculation), latency of each command until the card is not busy, its histogram and the LBA of the worst latency. On a write error, it shows the last command, the words received from the DAT state machine (CRC status tokens, see `sdio_get_write_error_info()`) and the card status.
 
 The FatFs benchmark (`test/fatfs_bench.cpp`) follows the benchmark of [pico_fatfs](https://github.com/elehobica/pico_fatfs) (`tests/common/benchmark.cpp`) for comparison with SPI: FatFs and `ffconf.h` of the pico_fatfs submodule, file `bench.dat` of 5 MB pre-allocated by `f_expand()`, written and read by 512 bytes (single block commands), 2 passes each, speed in KB/s (1 KB = 1000 bytes) including `f_sync()`, and max / min / avg latency of each `f_write()` / `f_read()` (the first one excluded from max / min). It can save the log as `benchmark_pico_SDIO.log` (`benchmark_pico2_SDIO.log` for Pico 2). Differences: USB serial instead of UART, `disk_write()` returns after the end of busy (SPI version waits for busy at the next command), and no LED. Run it before `w`, which overwrites the middle of the card and may break the file system.
 

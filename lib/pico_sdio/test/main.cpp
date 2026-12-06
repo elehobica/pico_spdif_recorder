@@ -190,6 +190,18 @@ static void _read_bench()
     lat.print("latency / command");
 }
 
+static void _print_write_error_info()
+{
+    uint32_t received, count;
+    const uint32_t* st = sdio_get_write_error_info(&received, &count);
+    printf("    status words %lu / %lu:", (unsigned long)received, (unsigned long)(count + 1));
+    for (uint32_t i = 0; i < received && i < 8; i++) printf(" %08lx", (unsigned long)st[i]);
+    printf("\n");
+    uint32_t cs;
+    int rc = sdio_get_card_status(&cs);
+    printf("    CMD13: %s, status %08lx (state %lu)\n", sdio_result_str(rc), (unsigned long)cs, (unsigned long)((cs >> 9) & 0xf));
+}
+
 static void _write_bench()
 {
     const sdio_card_info_t* info = sdio_get_card_info();
@@ -230,7 +242,10 @@ static void _write_bench()
         if ((uint32_t)(t2 - t0) > lat.max) worst_lba = lba;
         lat.add((uint32_t)(t2 - t0));
         if (rc) {
-            if (errors < 5) printf("  write error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            if (errors < 5) {
+                printf("  write error at LBA %lu: %s (last CMD%u)\n", (unsigned long)lba, sdio_result_str(rc), sdio_get_last_cmd());
+                _print_write_error_info();
+            }
             errors++;
             if (errors >= 20) break;
             if (lba + _chunk_blocks < lba_start + total_blocks) _fill(_buf[(k + 1) & 1], lba + _chunk_blocks, _chunk_blocks);
@@ -309,7 +324,7 @@ static void _help()
     printf(" s: scan rx timing\n");
     printf(" 0-1: rx delay (keep bypass), b: toggle input sync bypass\n");
     printf(" c: next clock divider\n");
-    printf(" k: next chunk size (8 / 16 / 32 / 64 blocks)\n");
+    printf(" k: next chunk size (1 / 8 / 16 / 32 / 64 blocks)\n");
     printf(" m: next write size (16 / 64 / 256 / 1024 MB)\n");
     printf(" r: read benchmark (16 MB from LBA 0)\n");
     printf(" w: write benchmark + verify (DESTRUCTIVE, middle of card)\n");
@@ -365,7 +380,7 @@ int main()
                 _print_clock();
                 break;
             case 'k':
-                _chunk_blocks = (_chunk_blocks >= BUF_BLOCKS) ? 8 : _chunk_blocks * 2;
+                _chunk_blocks = (_chunk_blocks >= BUF_BLOCKS) ? 1 : (_chunk_blocks == 1) ? 8 : _chunk_blocks * 2;
                 printf("chunk %lu blocks\n", (unsigned long)_chunk_blocks);
                 break;
             case 'm':

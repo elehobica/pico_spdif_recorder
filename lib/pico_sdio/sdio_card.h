@@ -107,6 +107,10 @@ const sdio_error_count_t* sdio_get_error_count(void);
 // index of the last command sent (to find which step of sdio_init() failed)
 uint8_t sdio_get_last_cmd(void);
 
+// debug of the last write error detected in data phase: words received from the DAT state machine
+// (CRC status token of each block in bits 31:28, "0101" = accepted, then end marker) and blocks of the write
+const uint32_t* sdio_get_write_error_info(uint32_t* received, uint32_t* count);
+
 #ifdef __cplusplus
 }
 #endif

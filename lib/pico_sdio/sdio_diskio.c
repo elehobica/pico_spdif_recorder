@@ -31,14 +31,29 @@ static DSTATUS _stat = STA_NOINIT;
 // DMA needs aligned buffers, so such data is copied through this buffer by multiple block commands
 static uint32_t _stage[SDIO_DISKIO_STAGE_BLOCKS * SDIO_BLOCK_SIZE / 4];
 
+static bool _init_and_calibrate(void)
+{
+    return sdio_init() == SDIO_OK && sdio_calibrate_rx_timing(_stage, SDIO_DISKIO_STAGE_BLOCKS) == SDIO_OK;
+}
+
+// initialize and calibrate rx timing (the staging buffer is used as work area)
+// if no rx timing passes at High Speed, initialize again at Default Speed
+static bool _init_card(void)
+{
+    if (_init_and_calibrate()) return true;
+    if (!sdio_is_high_speed()) return false;
+    sdio_set_high_speed_enabled(false);
+    const bool ok = _init_and_calibrate();
+    sdio_set_high_speed_enabled(true);
+    return ok;
+}
+
 DSTATUS sdio_disk_initialize(BYTE drv)
 {
     if (drv) return STA_NOINIT;
-    // keep the current clock / rx timing if the card is already initialized and calibrated,
-    // otherwise initialize and calibrate rx timing (the staging buffer is used as work area)
+    // keep the current clock / rx timing if the card is already initialized and calibrated
     uint32_t status;
-    if ((sdio_get_rx_calib_pass() != 0 && sdio_get_card_status(&status) == SDIO_OK) ||
-        (sdio_init() == SDIO_OK && sdio_calibrate_rx_timing(_stage, SDIO_DISKIO_STAGE_BLOCKS) == SDIO_OK)) {
+    if ((sdio_get_rx_calib_pass() != 0 && sdio_get_card_status(&status) == SDIO_OK) || _init_card()) {
         _stat &= ~STA_NOINIT;
     } else {
         _stat = STA_NOINIT;

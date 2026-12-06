@@ -33,13 +33,14 @@ struct clk_option_t {
     uint16_t div_int;
     uint8_t div_frac;
 };
-static constexpr clk_option_t CLK_OPTIONS[] = {{2, 128}, {3, 0}, {4, 0}, {6, 0}, {10, 0}};
+static constexpr clk_option_t CLK_OPTIONS[] = {{1, 128}, {2, 0}, {2, 128}, {3, 0}, {4, 0}, {6, 0}, {10, 0}};
 static constexpr int NUM_CLK_OPTIONS = sizeof(CLK_OPTIONS) / sizeof(CLK_OPTIONS[0]);
 
 static constexpr uint32_t HIST_MS[] = {1, 2, 5, 10, 20, 50, 100, 200};
 static constexpr int NUM_HIST = sizeof(HIST_MS) / sizeof(HIST_MS[0]) + 1;
 
 static bool _ready = false;
+static bool _hs_enabled = true;  // same as the default of sdio_init() (SDIO_HIGH_SPEED 1)
 
 static inline uint32_t _pattern(uint32_t lba, uint32_t i)
 {
@@ -96,7 +97,8 @@ static void _print_clock()
     unsigned delay;
     bool bypass;
     sdio_get_rx_timing(&delay, &bypass);
-    printf("SD clock %lu Hz, rx timing: delay %u, bypass %d\n", (unsigned long)sdio_get_clock_hz(), delay, bypass);
+    printf("SD clock %lu Hz (%s), rx timing: delay %u, bypass %d\n", (unsigned long)sdio_get_clock_hz(),
+           sdio_is_high_speed() ? "High Speed" : "Default Speed", delay, bypass);
 }
 
 // calibrate rx timing at the current clock and show passed settings (index = delay * 2 + bypass)
@@ -350,11 +352,12 @@ static void _help()
            SDIO_DAT0_PIN, SDIO_DAT0_PIN + 3, PIO_NUM(SDIO_PIO));
     printf("chunk %lu blocks, write size %lu MB\n", (unsigned long)_chunk_blocks, (unsigned long)_write_mbytes);
     printf(" i: init card\n");
+    printf(" H: toggle High Speed at next init (now %s)\n", _hs_enabled ? "on" : "off");
     printf(" d: dump end of LBA 0 (partition table)\n");
     printf(" s: scan rx timing\n");
     printf(" a: calibrate rx timing (also done by i and c)\n");
     printf(" 0-1: rx delay (keep bypass), b: toggle input sync bypass\n");
-    printf(" c: next clock divider\n");
+    printf(" c: next clock divider (1.5 / 2 exceed 25 MHz: High Speed only)\n");
     printf(" k: next chunk size (1 / 8 / 16 / 32 / 64 blocks)\n");
     printf(" m: next write size (16 / 64 / 256 / 1024 MB)\n");
     printf(" r: read benchmark (16 MB from LBA 0)\n");
@@ -382,12 +385,17 @@ int main()
     while (true) {
         int c = getchar_timeout_us(100 * 1000);
         if (c == PICO_ERROR_TIMEOUT) continue;
-        if (c != 'i' && c != 'h' && c != 'p' && !_ready && c != '\r' && c != '\n') {
+        if (c != 'i' && c != 'H' && c != 'h' && c != 'p' && !_ready && c != '\r' && c != '\n') {
             printf("card not initialized ('i')\n");
             continue;
         }
         switch (c) {
             case 'i': _init(); clk_idx = -1; break;
+            case 'H':
+                _hs_enabled = !_hs_enabled;
+                sdio_set_high_speed_enabled(_hs_enabled);
+                printf("High Speed at next init: %s\n", _hs_enabled ? "on" : "off");
+                break;
             case 'd': _dump_sector0(); break;
             case 's': _scan_rx_timing(); break;
             case 'a': _calibrate(); _print_clock(); break;

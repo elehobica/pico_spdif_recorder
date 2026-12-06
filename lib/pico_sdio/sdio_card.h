@@ -5,7 +5,7 @@
 /------------------------------------------------------*/
 
 // SD card driver in 4-bit SD bus mode by PIO + DMA (PoC)
-//  - one card, 4-bit bus only, Default Speed (up to 25 MHz)
+//  - one card, 4-bit bus only, High Speed (up to 50 MHz) if the card supports it, otherwise Default Speed (up to 25 MHz)
 //  - SDSC (v1 / v2) and SDHC / SDXC
 //  - data buffers must be 4-byte aligned
 //  - not reentrant: call from one core at a time
@@ -79,8 +79,13 @@ typedef struct {
     uint32_t data_timeout;
 } sdio_error_count_t;
 
-// claim PIO / DMA resources (once), identify the card, select 4-bit bus and raise the clock
+// claim PIO / DMA resources (once), identify the card, select 4-bit bus, switch to High Speed (if enabled
+// and supported) and raise the clock
 int sdio_init(void);
+// enable / disable switching to High Speed at the next sdio_init() (enabled by default with SDIO_HIGH_SPEED 1)
+void sdio_set_high_speed_enabled(bool enable);
+// true if the card was switched to High Speed at the last sdio_init()
+bool sdio_is_high_speed(void);
 const sdio_card_info_t* sdio_get_card_info(void);
 const char* sdio_result_str(int result);
 

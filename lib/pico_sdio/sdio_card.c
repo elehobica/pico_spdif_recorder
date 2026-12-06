@@ -34,6 +34,12 @@
 #ifndef SDIO_CLK_MAX_HZ
 #define SDIO_CLK_MAX_HZ 25000000u   // Default Speed
 #endif
+#ifndef SDIO_CLK_HS_MAX_HZ
+#define SDIO_CLK_HS_MAX_HZ 50000000u  // High Speed
+#endif
+#ifndef SDIO_HIGH_SPEED
+#define SDIO_HIGH_SPEED 1           // switch to High Speed by CMD6 at sdio_init() if the card supports it
+#endif
 
 #define INIT_CLK_HZ          400000u
 #define CMD_TIMEOUT_US       10000u
@@ -46,6 +52,7 @@
 #define R1_ERROR_MASK        0xfdf98008u  // error bits of card status (CARD_IS_LOCKED excluded)
 
 #define DATA_NIBBLES         (SDIO_BLOCK_SIZE * 2 + 16)   // data + CRC16 on 4 lines
+#define SWITCH_STATUS_BYTES  64                           // status data of CMD6 (512 bits)
 #define WRITE_PREFIX_NIBBLES 8                            // 7 idle (high) + start bit
 
 typedef enum {
@@ -83,6 +90,8 @@ static uint8_t _last_cmd = 0;
 static uint32_t _last_r1 = 0xffffffffu;  // response (bits 39:8) of the last command, all 1 if not received
 static sdio_recover_info_t _rec_info;
 static uint8_t _rx_calib_pass = 0;  // bit i: rx timing index i passed in the last calibration
+static bool _hs_enabled = SDIO_HIGH_SPEED;  // try High Speed at sdio_init()
+static bool _hs = false;                    // card switched to High Speed
 static uint32_t _w_dbg_received = 0;  // status words received when the last write error happened
 static uint32_t _w_dbg_count = 0;     // blocks of the write
 
@@ -93,6 +102,7 @@ static uint32_t _status_buf[SDIO_MAX_BLOCKS + 1];
 static uint32_t _tok_pre[4];
 static uint32_t _tok_post[4];
 static uint32_t _tok_read[2] __attribute__((aligned(8)));
+static uint32_t _tok_switch[2] __attribute__((aligned(8)));
 
 static write_state_t _wstate = WST_IDLE;
 static uint32_t _w_count;
@@ -191,6 +201,7 @@ static int _wait_dat0_high(uint32_t timeout_us)
 
 static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp);
 static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n);
+static int _read_xfer(uint8_t idx, uint32_t arg, uint32_t* buf, uint32_t words, uint32_t n, const uint32_t* tok);
 
 // abort data transfer and bring the card back to transfer state
 //  The card may have accepted the read / write command even if its response could not be received
@@ -277,6 +288,9 @@ static int _hw_init(void)
     // read: x = nibbles - 1, receive
     _tok_read[0] = _tok2(TOK_JMP(inline), out_x16);
     _tok_read[1] = _tok2(DATA_NIBBLES - 1, TOK_JMP(recv4));
+    // switch function status of CMD6: x = nibbles - 1, receive
+    _tok_switch[0] = _tok2(TOK_JMP(inline), out_x16);
+    _tok_switch[1] = _tok2(SWITCH_STATUS_BYTES * 2 + 16 - 1, TOK_JMP(recv4));
 
     const uint16_t div = (uint16_t)((clock_get_hz(clk_sys) + 2 * INIT_CLK_HZ - 1) / (2 * INIT_CLK_HZ));
     _div_int = div;
@@ -488,6 +502,32 @@ static uint32_t _csd_bits(const uint32_t* csd, int hi, int lo)
     return v;
 }
 
+// switch the card to High Speed by CMD6 (mode 1: switch, function group 1: access mode = 1, others unchanged)
+//  CMD6 is supported if command class 10 (switch) is in CCC of CSD (bits 95:84, Ver 1.10 or later)
+static int _switch_high_speed(void)
+{
+    if (!((_csd_bits(_info.csd, 95, 84) >> 10) & 1u)) return SDIO_ERR_UNSUPPORTED;
+    uint32_t status[SWITCH_STATUS_BYTES / 4];
+    int rc = _read_xfer(6, 0x80fffff1u, status, SWITCH_STATUS_BYTES / 4, 1, _tok_switch);
+    if (rc) return rc;
+    // bits 379:376 of the status: function selected in group 1 (0xf: not switched)
+    //  the status is stored in the order of transmission (bits 511:504 in byte 0)
+    const uint8_t* b = (const uint8_t*)status;
+    if ((b[16] & 0xfu) != 1u) return SDIO_ERR_UNSUPPORTED;
+    // the card switches the timing within 8 clocks after the status (already passed with CRC)
+    return SDIO_OK;
+}
+
+void sdio_set_high_speed_enabled(bool enable)
+{
+    _hs_enabled = enable;
+}
+
+bool sdio_is_high_speed(void)
+{
+    return _hs;
+}
+
 int sdio_init(void)
 {
     int rc = _hw_init();
@@ -498,6 +538,7 @@ int sdio_init(void)
         _wstate = WST_IDLE;
     }
     _card_ready = false;
+    _hs = false;
     _rx_calib_pass = 0;
     memset(&_info, 0, sizeof(_info));
 
@@ -562,15 +603,22 @@ int sdio_init(void)
         rc = _cmd(16, SDIO_BLOCK_SIZE, RESP_R1, &r);
         if (rc) return rc;
     }
+    // High Speed (still at the init clock): stays at Default Speed if not supported or failed
+    uint32_t max_hz = SDIO_CLK_MAX_HZ;
+    if (_hs_enabled && _switch_high_speed() == SDIO_OK) {
+        _hs = true;
+        max_hz = SDIO_CLK_HS_MAX_HZ;
+    }
 
 #if defined(SDIO_CLK_DIV_INT)
     sdio_set_clock_divider(SDIO_CLK_DIV_INT, SDIO_CLK_DIV_FRAC);
 #else
-    // smallest divider in 0.5 steps not exceeding SDIO_CLK_MAX_HZ (e.g. 2.5 at 125 MHz, 3 at 150 MHz):
+    // smallest divider in 0.5 steps not exceeding the max clock (Default Speed: 2.5 at 125 MHz, 3 at 150 MHz,
+    // High Speed: 1.5 = 41.7 MHz at 125 MHz, 1.5 = 50 MHz at 150 MHz):
     // with x.5, PIO cycles alternate between x and x+1 sys clocks, but one SD clock (2 PIO cycles)
-    // has always the same period, only the duty is 40:60 or so
+    // has always the same period, only the duty is 40:60 or so (1.5: 1 and 2 sys clocks)
     {
-        uint32_t h = (uint32_t)((clock_get_hz(clk_sys) + SDIO_CLK_MAX_HZ - 1) / SDIO_CLK_MAX_HZ);  // div = h / 2
+        uint32_t h = (uint32_t)((clock_get_hz(clk_sys) + max_hz - 1) / max_hz);  // div = h / 2
         if (h < 2) h = 2;
         sdio_set_clock_divider((uint16_t)(h / 2), (uint8_t)((h & 1u) ? 128 : 0));
     }
@@ -708,7 +756,9 @@ static inline uint32_t _card_addr(uint32_t lba)
     return _info.high_capacity ? lba : lba * SDIO_BLOCK_SIZE;
 }
 
-static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
+// read n blocks of the given words (+ CRC16) each by command idx (CMD12 is sent if n > 1)
+//  tok: 2 token words to receive one block (aligned to 8 bytes, sent repeatedly by ring)
+static int _read_xfer(uint8_t idx, uint32_t arg, uint32_t* buf, uint32_t words, uint32_t n, const uint32_t* tok)
 {
     while (!pio_sm_is_rx_fifo_empty(_pio, _sm_dat)) (void)pio_sm_get(_pio, _sm_dat);
 
@@ -718,8 +768,8 @@ static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
     uint32_t* p = _ctrl_blocks;
     for (uint32_t i = 0; i < n; i++) {
         *p++ = (uintptr_t)&_pio->rxf[_sm_dat];
-        *p++ = (uintptr_t)(buf + i * (SDIO_BLOCK_SIZE / 4));
-        *p++ = SDIO_BLOCK_SIZE / 4;
+        *p++ = (uintptr_t)(buf + i * words);
+        *p++ = words;
         *p++ = ctrl_data;
         *p++ = (uintptr_t)&_pio->rxf[_sm_dat];
         *p++ = (uintptr_t)&_crc_buf[i * 2];
@@ -737,10 +787,10 @@ static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
     channel_config_set_write_increment(&c, false);
     channel_config_set_ring(&c, false, 3);
     channel_config_set_dreq(&c, pio_get_dreq(_pio, _sm_dat, true));
-    dma_channel_configure(_dma_tx, &c, &_pio->txf[_sm_dat], _tok_read, n * 2, true);
+    dma_channel_configure(_dma_tx, &c, &_pio->txf[_sm_dat], tok, n * 2, true);
 
     uint32_t r;
-    int rc = _cmd(n == 1 ? 17 : 18, _card_addr(lba), RESP_R1, &r);
+    int rc = _cmd(idx, arg, RESP_R1, &r);
     if (rc) {
         _recover_data();
         return rc;
@@ -759,13 +809,18 @@ static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
     }
     for (uint32_t i = 0; i < n; i++) {
         uint32_t crc[2];
-        sdio_crc16_4bit(buf + i * (SDIO_BLOCK_SIZE / 4), SDIO_BLOCK_SIZE / 4, crc);
+        sdio_crc16_4bit(buf + i * words, words, crc);
         if (crc[0] != _crc_buf[i * 2] || crc[1] != _crc_buf[i * 2 + 1]) {
             _err.read_crc_error++;
             return SDIO_ERR_CRC;
         }
     }
     return SDIO_OK;
+}
+
+static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
+{
+    return _read_xfer(n == 1 ? 17 : 18, _card_addr(lba), buf, SDIO_BLOCK_SIZE / 4, n, _tok_read);
 }
 
 int sdio_read_blocks(void* buf, uint32_t lba, uint32_t count)

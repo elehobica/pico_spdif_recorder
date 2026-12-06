@@ -189,8 +189,8 @@ static void _print_card_info()
         bool bypass;
         sdio_get_rx_timing(&delay, &bypass);
         // passed: bit i for rx timing index i = delay * 2 + bypass
-        printf(" card interface: SDIO 4-bit %5.2f MHz (rx delay %u, bypass %d, passed 0x%x)\r\n", sdio_get_clock_hz() * 1e-6, delay,
-               bypass ? 1 : 0, sdio_get_rx_calib_pass());
+        printf(" card interface: SDIO 4-bit %5.2f MHz %s (rx delay %u, bypass %d, passed 0x%x)\r\n", sdio_get_clock_hz() * 1e-6,
+               sdio_is_high_speed() ? "HS" : "DS", delay, bypass ? 1 : 0, sdio_get_rx_calib_pass());
     } else {
         printf(" card interface: SPI %5.2f MHz\r\n", pico_fatfs_get_clk_fast_freq() * 1e-6);
     }

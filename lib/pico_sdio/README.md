@@ -1,9 +1,10 @@
 # pico_sdio (PoC)
 
 SD card driver in 4-bit SD bus mode with PIO and DMA, for RP2040 / RP2350.
-Proof of concept to replace SPI access of microSD. It is not used by the recorder firmware yet.
+Proof of concept to replace SPI access of microSD. The recorder firmware uses it through `lib/pico_fatfs_customized/diskio_dispatch.c`.
 
-- one card, 4-bit bus only, Default Speed (up to 25 MHz SD clock: clock divider of the smallest multiple of 0.5 not exceeding it, e.g. 2.5 = 25 MHz at 125 MHz, 3 = 25 MHz at 150 MHz; with x.5 the period of SD clock is constant and only the duty is about 40:60)
+- one card, 4-bit bus only, High Speed (up to 50 MHz SD clock) if the card supports it, otherwise Default Speed (up to 25 MHz). The clock divider is the smallest multiple of 0.5 not exceeding the max clock: Default Speed 2.5 = 25 MHz at 125 MHz, 3 = 25 MHz at 150 MHz; High Speed 1.5 = 41.7 MHz at 125 MHz, 1.5 = 50 MHz at 150 MHz. With x.5 the period of SD clock is constant and only the duty is uneven (about 40:60, 1.5: 1 and 2 sys clocks, i.e. 8 / 16 ns at 125 MHz)
+- High Speed: `sdio_init()` switches the card by CMD6 (mode 1, function group 1 = 1) at the init clock if CCC of CSD has class 10 (switch) and `SDIO_HIGH_SPEED` is 1 (default), and checks the function selected in the status data (64 bytes on DAT). It stays at Default Speed if not supported or failed. `sdio_set_high_speed_enabled()` changes it at run time, `sdio_is_high_speed()` returns the result. `sdio_disk_initialize()` initializes again at Default Speed if no rx timing passes the calibration at High Speed. The calibration checks only reads and commands, not writes
 - SDSC (Ver 1.x / 2.0) and SDHC / SDXC
 - multiple block read and write; async write so that the CPU can do other work during transfer
 - CRC check of command responses, read data (CRC16 of each DAT line) and write CRC status
@@ -59,11 +60,12 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | Key | Function |
 |---|---|
 | `i` | init card, show CID / CSD, clock |
+| `H` | toggle High Speed at next `i` (default on) |
 | `d` | dump end of LBA 0 (partition table) |
 | `s` | scan rx timing (delay 0-1, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
 | `a` | calibrate rx timing (`sdio_calibrate_rx_timing()`, also done by `i` and `c`) |
 | `0`-`1`, `b` | set rx delay, toggle input sync bypass |
-| `c` | next clock divider (2.5, 3, 4, 6, 10) |
+| `c` | next clock divider (1.5, 2, 2.5, 3, 4, 6, 10; 1.5 and 2 exceed 25 MHz at 125 MHz and are for High Speed only) |
 | `k` | next chunk size (blocks per command: 1 / 8 / 16 / 32 / 64; 1 uses CMD24 as FatFs does for 512 bytes access) |
 | `m` | next write size (16 / 64 / 256 / 1024 MB) |
 | `r` | read benchmark (16 MB from LBA 0, non-destructive) |
@@ -92,10 +94,10 @@ Host test of the CRC functions (in `lib/pico_sdio/test`, `-I..` points to `lib/p
 
   Write by 512 bytes is limited by programming time of the card (about 1.2 ms for each single block write) in both interfaces
 - Rx timing calibration tested on Pico with the card above: at 25 MHz rx timing 0 - 2 passed (once 0 - 3), at 10.4 MHz and lower only 0 - 1 passed (cause unknown)
-- Tested in the recorder firmware on Pico with the card above (no external pull-ups): recording at 24 bits 96 KHz and 192 KHz with splits without error (SD card writing bandwidth avg about 3.6 MB/s, worst 1480 KB/s at 96 KHz; avg about 4.6 MB/s, worst 2364 KB/s at 192 KHz), and the interface selection of `PICO_FATFS_IF_AUTO`: SDIO on the board for both, mount error without card, fall back to SPI with the card left in SPI mode by the previous firmware and with DAT1 disconnected (SDIO fails), SPI without detection of the wiring (GP8 and GP11 disconnected) and SDIO without GP4 / GP5 wiring
-- Not tested yet: Pico 2, Pico W, other cards
+- Tested in the recorder firmware on Pico with the card above (no external pull-ups): recording at 24 bits 96 KHz and 192 KHz with splits without error (SD card writing bandwidth avg about 3.6 MB/s, worst 1480 KB/s at 96 KHz; avg about 4.6 MB/s, worst 2364 KB/s at 192 KHz; with High Speed at 41.7 MHz, rx timing 0 - 2 passed, avg about 5.1 MB/s, worst 2413 KB/s at 192 KHz), and the interface selection of `PICO_FATFS_IF_AUTO`: SDIO on the board for both, mount error without card, fall back to SPI with the card left in SPI mode by the previous firmware and with DAT1 disconnected (SDIO fails), SPI without detection of the wiring (GP8 and GP11 disconnected) and SDIO without GP4 / GP5 wiring
+- Not tested yet: Pico 2, Pico W, other cards, High Speed mode with the test program (`r` / `w` / `f`)
 - No retry in the driver (`sdio_diskio.c` retries). On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, the card state is checked by CMD13, CMD12 is sent if the card is in data / rcv state (or the state is unknown) and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. CMD13 also clears the error bits of card status reported for the failed command (e.g. COM_CRC_ERROR, ILLEGAL_COMMAND); otherwise the next command would fail with them. The test program shows the details by `sdio_get_recover_info()`. `sdio_init()` (CMD0) also recovers the card from any state
-- Not done yet: High Speed mode (CMD6), async write in the recorder firmware, coexistence with cyw43 (Pico W) in the same PIO
+- Not done yet: async write in the recorder firmware, coexistence with cyw43 (Pico W) in the same PIO
 
 ## References
 

@@ -217,6 +217,20 @@ static void _recover_data(void)
     _rec_info.count++;
 }
 
+// pins are (re)assigned to PIO at every sdio_init() because the application may have used them
+// for another function (e.g. SPI) in between. CMD / DAT use internal pull-ups (external ones are optional)
+static void _pin_init(void)
+{
+    pio_gpio_init(_pio, SDIO_CLK_PIN);
+    pio_gpio_init(_pio, SDIO_CMD_PIN);
+    gpio_disable_pulls(SDIO_CLK_PIN);
+    gpio_pull_up(SDIO_CMD_PIN);
+    for (uint i = 0; i < 4; i++) {
+        pio_gpio_init(_pio, SDIO_DAT0_PIN + i);
+        gpio_pull_up(SDIO_DAT0_PIN + i);
+    }
+}
+
 static int _hw_init(void)
 {
     if (_hw_ready) return SDIO_OK;
@@ -249,15 +263,6 @@ static int _hw_init(void)
     // read: x = nibbles - 1, receive
     _tok_read[0] = _tok2(TOK_JMP(inline), out_x16);
     _tok_read[1] = _tok2(DATA_NIBBLES - 1, TOK_JMP(recv4));
-
-    pio_gpio_init(_pio, SDIO_CLK_PIN);
-    pio_gpio_init(_pio, SDIO_CMD_PIN);
-    gpio_disable_pulls(SDIO_CLK_PIN);
-    gpio_pull_up(SDIO_CMD_PIN);
-    for (uint i = 0; i < 4; i++) {
-        pio_gpio_init(_pio, SDIO_DAT0_PIN + i);
-        gpio_pull_up(SDIO_DAT0_PIN + i);
-    }
 
     const uint16_t div = (uint16_t)((clock_get_hz(clk_sys) + 2 * INIT_CLK_HZ - 1) / (2 * INIT_CLK_HZ));
     _div_int = div;
@@ -473,6 +478,7 @@ int sdio_init(void)
 {
     int rc = _hw_init();
     if (rc) return rc;
+    _pin_init();
     if (_wstate != WST_IDLE) {
         _abort_dat();
         _wstate = WST_IDLE;

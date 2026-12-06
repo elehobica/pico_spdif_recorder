@@ -22,7 +22,7 @@ Proof of concept to replace SPI access of microSD. It is not used by the recorde
 
 CLK and CMD are shared with SPI SCK (GP2) and MOSI (GP3). DAT0 and DAT3 are also wired to SPI MISO (GP4) and CS (GP5) through series resistors of 220 to 330 Ohm, placed near the branch point. They limit the current if both GPIOs drive opposite levels by a firmware bug, and isolate the capacitance of the branch GPIOs from the SDIO lines.
 
-- Pull up CMD and DAT0-3 with about 10 kOhm. DAT3 must be high at CMD0, otherwise the card enters SPI mode. The driver disconnects the internal pull-up of the card on DAT3 (ACMD42)
+- CMD and DAT0-3 need pull-ups (10 - 100 kOhm by the SD specification). The driver enables the internal pull-ups of RP2040 / RP2350 (about 50 - 80 kOhm), which worked at 25 MHz on a hand-wired board; external ones are optional. The pins are assigned to PIO at every `sdio_init()`, so the application may use them for SPI in between. DAT3 must be high at CMD0, otherwise the card enters SPI mode. The driver disconnects the internal pull-up of the card on DAT3 (ACMD42)
 - SDIO firmware must keep GP4 / GP5 disconnected (`GPIO_FUNC_NULL`, no pulls), as the test program does at boot
 - Once the card has been accessed in SPI mode (e.g. by the SPI firmware), it stays in SPI mode until power off and doesn't respond in SD bus mode (`sdio_init` fails with TIMEOUT). Turn the power off and on (including the card) after switching from SPI firmware to SDIO firmware; reset or BOOTSEL alone doesn't power cycle the card
 

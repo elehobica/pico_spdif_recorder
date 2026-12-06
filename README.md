@@ -49,14 +49,15 @@ The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired t
 | Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # | Note |
 ----|----|----|----|----|----
 |  4 | GP2 | CLK | CLK | 5 | |
-|  5 | GP3 | CMD | CMD | 3 | 10 kOhm pull-up |
-| 11 | GP8 | DAT0 | DAT0 | 7 | 10 kOhm pull-up, also to GP4 through 220 - 330 Ohm |
-| 12 | GP9 | DAT1 | DAT1 | 8 | 10 kOhm pull-up |
-| 14 | GP10 | DAT2 | DAT2 | 1 | 10 kOhm pull-up |
-| 15 | GP11 | DAT3 | CD/DAT3 | 2 | 10 kOhm pull-up, also to GP5 through 220 - 330 Ohm |
+|  5 | GP3 | CMD | CMD | 3 | |
+| 11 | GP8 | DAT0 | DAT0 | 7 | also to GP4 through 220 - 330 Ohm |
+| 12 | GP9 | DAT1 | DAT1 | 8 | |
+| 14 | GP10 | DAT2 | DAT2 | 1 | |
+| 15 | GP11 | DAT3 | CD/DAT3 | 2 | also to GP5 through 220 - 330 Ohm |
 
 Note:
-* The firmware detects the SDIO wiring at boot by the pull-up on DAT1 (GP9), regardless of the card
+* The firmware detects the SDIO wiring at boot by checking that GP4 / GP5 are connected to GP8 / GP11 (without card and without pull-ups). Without the SDIO wiring, SPI is used
+* CMD and DAT0-3 use the internal pull-ups of Pico. External pull-ups (10 - 100 kOhm) are optional
 * Place the series resistors to GP4 / GP5 near the branch point
 * A card accessed by SPI (e.g. by older firmware) stays in SPI mode until power off. The firmware then falls back to SPI; turn the power off and on to use SDIO
 

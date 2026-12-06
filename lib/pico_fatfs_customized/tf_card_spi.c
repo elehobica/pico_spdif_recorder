@@ -14,3 +14,9 @@
 #define disk_ioctl      spi_disk_ioctl
 
 #include "pico_fatfs/tf_card.c"
+
+// SPI configuration given by pico_fatfs_set_config() (pins for SDIO wiring detection)
+const pico_fatfs_spi_config_t* spi_disk_get_config(void)
+{
+    return &_config;
+}

@@ -5,20 +5,30 @@
 /------------------------------------------------------*/
 
 // FatFs disk I/O layer (drive 0) on pico_sdio
-// FatFs headers (ff.h, diskio.h, ffconf.h) are provided by the application
+// FatFs headers (ff.h, diskio.h, ffconf.h) are provided by the application.
+// The functions are named sdio_disk_*() so that the application can dispatch to them with other
+// interfaces. Define SDIO_DISKIO_AS_DEFAULT to also define disk_*() calling them.
 
 #include <stdint.h>
 #include <string.h>
 
 #include "ff.h"
 #include "diskio.h"
+#include "sdio_diskio.h"
 
 #include "sdio_card.h"
 
-static DSTATUS _stat = STA_NOINIT;
-static uint32_t _bounce[SDIO_BLOCK_SIZE / 4];  // for buffers not aligned to 4 bytes
+#ifndef SDIO_DISKIO_STAGE_BLOCKS
+#define SDIO_DISKIO_STAGE_BLOCKS 8  // blocks of the staging buffer for buffers not aligned to 4 bytes
+#endif
 
-DSTATUS disk_initialize(BYTE drv)
+static DSTATUS _stat = STA_NOINIT;
+// FatFs passes the user buffer directly for whole sectors, which is not aligned to 4 bytes if the
+// buffer address and the file position differ in alignment (e.g. 6 bytes per frame of 24-bit stereo).
+// DMA needs aligned buffers, so such data is copied through this buffer by multiple block commands
+static uint32_t _stage[SDIO_DISKIO_STAGE_BLOCKS * SDIO_BLOCK_SIZE / 4];
+
+DSTATUS sdio_disk_initialize(BYTE drv)
 {
     if (drv) return STA_NOINIT;
     // keep the current clock / rx timing if the card is already initialized
@@ -31,44 +41,52 @@ DSTATUS disk_initialize(BYTE drv)
     return _stat;
 }
 
-DSTATUS disk_status(BYTE drv)
+DSTATUS sdio_disk_status(BYTE drv)
 {
     if (drv) return STA_NOINIT;
     return _stat;
 }
 
-DRESULT disk_read(BYTE drv, BYTE* buff, LBA_t sector, UINT count)
+DRESULT sdio_disk_read(BYTE drv, BYTE* buff, LBA_t sector, UINT count)
 {
     if (drv || count == 0) return RES_PARERR;
     if (_stat & STA_NOINIT) return RES_NOTRDY;
     if (((uintptr_t)buff & 3u) == 0) {
         return sdio_read_blocks(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
     }
-    for (UINT i = 0; i < count; i++) {
-        if (sdio_read_blocks(_bounce, (uint32_t)sector + i, 1) != SDIO_OK) return RES_ERROR;
-        memcpy(buff + i * SDIO_BLOCK_SIZE, _bounce, SDIO_BLOCK_SIZE);
+    while (count > 0) {
+        const UINT n = (count < SDIO_DISKIO_STAGE_BLOCKS) ? count : SDIO_DISKIO_STAGE_BLOCKS;
+        if (sdio_read_blocks(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
+        memcpy(buff, _stage, n * SDIO_BLOCK_SIZE);
+        buff += n * SDIO_BLOCK_SIZE;
+        sector += n;
+        count -= n;
     }
     return RES_OK;
 }
 
 #if FF_FS_READONLY == 0
 // blocking: returns after the card has finished programming (not busy)
-DRESULT disk_write(BYTE drv, const BYTE* buff, LBA_t sector, UINT count)
+DRESULT sdio_disk_write(BYTE drv, const BYTE* buff, LBA_t sector, UINT count)
 {
     if (drv || count == 0) return RES_PARERR;
     if (_stat & STA_NOINIT) return RES_NOTRDY;
     if (((uintptr_t)buff & 3u) == 0) {
         return sdio_write_blocks(buff, (uint32_t)sector, count) == SDIO_OK ? RES_OK : RES_ERROR;
     }
-    for (UINT i = 0; i < count; i++) {
-        memcpy(_bounce, buff + i * SDIO_BLOCK_SIZE, SDIO_BLOCK_SIZE);
-        if (sdio_write_blocks(_bounce, (uint32_t)sector + i, 1) != SDIO_OK) return RES_ERROR;
+    while (count > 0) {
+        const UINT n = (count < SDIO_DISKIO_STAGE_BLOCKS) ? count : SDIO_DISKIO_STAGE_BLOCKS;
+        memcpy(_stage, buff, n * SDIO_BLOCK_SIZE);
+        if (sdio_write_blocks(_stage, (uint32_t)sector, n) != SDIO_OK) return RES_ERROR;
+        buff += n * SDIO_BLOCK_SIZE;
+        sector += n;
+        count -= n;
     }
     return RES_OK;
 }
 #endif
 
-DRESULT disk_ioctl(BYTE drv, BYTE cmd, void* buff)
+DRESULT sdio_disk_ioctl(BYTE drv, BYTE cmd, void* buff)
 {
     if (drv) return RES_PARERR;
     if (_stat & STA_NOINIT) return RES_NOTRDY;
@@ -88,3 +106,13 @@ DRESULT disk_ioctl(BYTE drv, BYTE cmd, void* buff)
             return RES_PARERR;
     }
 }
+
+#if defined(SDIO_DISKIO_AS_DEFAULT)
+DSTATUS disk_initialize(BYTE drv) { return sdio_disk_initialize(drv); }
+DSTATUS disk_status(BYTE drv) { return sdio_disk_status(drv); }
+DRESULT disk_read(BYTE drv, BYTE* buff, LBA_t sector, UINT count) { return sdio_disk_read(drv, buff, sector, count); }
+#if FF_FS_READONLY == 0
+DRESULT disk_write(BYTE drv, const BYTE* buff, LBA_t sector, UINT count) { return sdio_disk_write(drv, buff, sector, count); }
+#endif
+DRESULT disk_ioctl(BYTE drv, BYTE cmd, void* buff) { return sdio_disk_ioctl(drv, cmd, buff); }
+#endif

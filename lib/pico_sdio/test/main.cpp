@@ -33,7 +33,7 @@ struct clk_option_t {
     uint16_t div_int;
     uint8_t div_frac;
 };
-static constexpr clk_option_t CLK_OPTIONS[] = {{3, 0}, {4, 0}, {6, 0}, {2, 128}, {10, 0}};
+static constexpr clk_option_t CLK_OPTIONS[] = {{2, 128}, {3, 0}, {4, 0}, {6, 0}, {10, 0}};
 static constexpr int NUM_CLK_OPTIONS = sizeof(CLK_OPTIONS) / sizeof(CLK_OPTIONS[0]);
 
 static constexpr uint32_t HIST_MS[] = {1, 2, 5, 10, 20, 50, 100, 200};
@@ -362,7 +362,7 @@ int main()
     sleep_ms(500);
     _help();
 
-    int clk_idx = 0;
+    int clk_idx = -1;  // default of sdio_init()
     while (true) {
         int c = getchar_timeout_us(100 * 1000);
         if (c == PICO_ERROR_TIMEOUT) continue;
@@ -371,7 +371,7 @@ int main()
             continue;
         }
         switch (c) {
-            case 'i': _init(); clk_idx = 0; break;
+            case 'i': _init(); clk_idx = -1; break;
             case 'd': _dump_sector0(); break;
             case 's': _scan_rx_timing(); break;
             case '0': case '1': {

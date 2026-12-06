@@ -18,9 +18,11 @@
 #include "config_wifi.h"
 #include "ConfigParam.h"
 #include "version.h"
+#include "diskio_dispatch.h"
 #include "ff.h"
 #include "ntp_client.h"
 #include "rec_folder.h"
+#include "sdio_card.h"
 #include "spdif_rx.h"
 #include "spdif_rec_wav.h"
 #include "tf_card.h"
@@ -180,11 +182,65 @@ static const char* _fs_type_name()
 static void _print_card_info()
 {
     printf(" card info: %s %7.2f GB (GB = 1E9 Bytes)\r\n", _fs_type_name(), card_size_gb);
+    if (diskio_get_if() == DISKIO_IF_SDIO) {
+        printf(" card interface: SDIO 4-bit %5.2f MHz\r\n", sdio_get_clock_hz() * 1e-6);
+    } else {
+        printf(" card interface: SPI %5.2f MHz\r\n", pico_fatfs_get_clk_fast_freq() * 1e-6);
+    }
+}
+
+// SDIO wiring has an external pull-up on DAT1 of the board (not connected in SPI wiring), regardless of
+// the card. Drive the pin low once, then read it with internal pull-down: it goes back high only by the
+// external pull-up (driving low first avoids a floating pin staying high, e.g. by RP2350-E9)
+static bool _detect_sdio_wiring()
+{
+    const uint pin = SDIO_DAT0_PIN + 1;
+    gpio_init(pin);
+    gpio_pull_down(pin);
+    gpio_put(pin, false);
+    gpio_set_dir(pin, GPIO_OUT);
+    sleep_us(10);
+    gpio_set_dir(pin, GPIO_IN);
+    sleep_us(100);
+    const bool high = gpio_get(pin);
+    gpio_disable_pulls(pin);
+    return high;
+}
+
+static bool _fatfs_mount_sdio(FATFS& fs)
+{
+    // pins wired to DAT0 / DAT3 through resistors for SPI: disconnect from the pads
+    for (const uint pin : {PIN_SPI0_MISO_DEFAULT, PIN_SPI0_CS_DEFAULT}) {
+        gpio_set_function(pin, GPIO_FUNC_NULL);
+        gpio_disable_pulls(pin);
+    }
+    diskio_set_if(DISKIO_IF_SDIO);
+    FRESULT fr = FR_OK;
+    for (int i = 0; i < 3; i++) {
+        fr = f_mount(&fs, "", 1);
+        if (fr == FR_OK) { return true; }
+    }
+    // the card stays in SPI mode until power off once accessed by SPI (e.g. by SPI firmware)
+    printf("FATFS mount error %d by SDIO, fall back to SPI (power cycle to use SDIO)\r\n", fr);
+    for (uint i = 0; i < 4; i++) {
+        gpio_set_function(SDIO_DAT0_PIN + i, GPIO_FUNC_NULL);
+        gpio_disable_pulls(SDIO_DAT0_PIN + i);
+    }
+    return false;
 }
 
 static bool _fatfs_init()
 {
+    static FATFS fs;  // must be static because FATFS keeps referring to it after mount
+    if (_detect_sdio_wiring() && _fatfs_mount_sdio(fs)) {
+        printf("FATFS mount ok (SDIO)\r\n");
+        fs_type = fs.fs_type;
+        card_size_gb = static_cast<float>(fs.csize * fs.n_fatent * 512E-9);
+        return true;
+    }
+
     // FATFS configuration
+    diskio_set_if(DISKIO_IF_SPI);
     pico_fatfs_spi_config_t fatfs_spi_config = {
         spi0,
         CLK_SLOW_DEFAULT,
@@ -198,7 +254,6 @@ static bool _fatfs_init()
     pico_fatfs_set_config(&fatfs_spi_config);
 
     // Mount FATFS
-    static FATFS fs;  // must be static because FATFS keeps referring to it after mount
     FRESULT fr;
     for (int i = 0; i < 5; i++) {
         fr = f_mount(&fs, "", 1);

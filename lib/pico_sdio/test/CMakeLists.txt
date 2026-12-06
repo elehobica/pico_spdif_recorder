@@ -40,5 +40,6 @@ target_link_libraries(${PROJECT_NAME}
 )
 
 target_compile_options(${PROJECT_NAME} PRIVATE -Wall -Wextra)
+target_compile_definitions(${PROJECT_NAME} PRIVATE SDIO_DISKIO_AS_DEFAULT)
 
 pico_add_extra_outputs(${PROJECT_NAME})

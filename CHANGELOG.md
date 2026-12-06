@@ -5,6 +5,8 @@ The format is based on [Keep a Changelog](http://keepachangelog.com/)
 and this project adheres to [Semantic Versioning](http://semver.org/).
 
 ## [Unreleased]
+### Added
+* Add microSD access by 4-bit SD bus (SDIO) with PIO and DMA on the board with DAT0-3 wired to GP8-11, detected at boot (SPI is used on the board without them, or if the card is still in SPI mode after SPI firmware until power cycle)
 ### Changed
 * Show version, board and card info in help ('h' command) as well as at boot
 

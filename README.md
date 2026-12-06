@@ -43,6 +43,23 @@ Note:
 Note:
 * As for the wire length between Pico and SD card, short wiring as possible is desired, otherwise errors such as Mount error and Write fail will occur.
 
+#### SDIO (4-bit SD bus) wiring (optional, faster)
+The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired to GP8-11 as below. The wiring above for SPI is kept (with series resistors), so that the same board works with both SPI and SDIO firmware.
+
+| Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # | Note |
+----|----|----|----|----|----
+|  4 | GP2 | CLK | CLK | 5 | |
+|  5 | GP3 | CMD | CMD | 3 | 10 kOhm pull-up |
+| 11 | GP8 | DAT0 | DAT0 | 7 | 10 kOhm pull-up, also to GP4 through 220 - 330 Ohm |
+| 12 | GP9 | DAT1 | DAT1 | 8 | 10 kOhm pull-up |
+| 14 | GP10 | DAT2 | DAT2 | 1 | 10 kOhm pull-up |
+| 15 | GP11 | DAT3 | CD/DAT3 | 2 | 10 kOhm pull-up, also to GP5 through 220 - 330 Ohm |
+
+Note:
+* The firmware detects the SDIO wiring at boot by the pull-up on DAT1 (GP9), regardless of the card
+* Place the series resistors to GP4 / GP5 near the branch point
+* A card accessed by SPI (e.g. by older firmware) stays in SPI mode until power off. The firmware then falls back to SPI; turn the power off and on to use SDIO
+
 ### Button/Switch (Optional)
 | Pico Pin # | GPIO | Function | Connection |
 ----|----|----|----

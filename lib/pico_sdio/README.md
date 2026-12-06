@@ -3,7 +3,7 @@
 SD card driver in 4-bit SD bus mode with PIO and DMA, for RP2040 / RP2350.
 Proof of concept to replace SPI access of microSD. It is not used by the recorder firmware yet.
 
-- one card, 4-bit bus only, Default Speed (up to 25 MHz SD clock)
+- one card, 4-bit bus only, Default Speed (up to 25 MHz SD clock: clock divider of the smallest multiple of 0.5 not exceeding it, e.g. 2.5 = 25 MHz at 125 MHz, 3 = 25 MHz at 150 MHz; with x.5 the period of SD clock is constant and only the duty is about 40:60)
 - SDSC (Ver 1.x / 2.0) and SDHC / SDXC
 - multiple block read and write; async write so that the CPU can do other work during transfer
 - CRC check of command responses, read data (CRC16 of each DAT line) and write CRC status
@@ -38,7 +38,7 @@ sdio_write_blocks_start(buf, lba, count);      // async, count <= SDIO_MAX_BLOCK
 while (sdio_write_blocks_poll() == SDIO_BUSY) { /* other work */ }
 ```
 
-FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 only) implements `disk_initialize()`, `disk_read()`, `disk_write()` (blocking) and `disk_ioctl()` on this driver. The application provides FatFs sources and include paths (`ff.h`, `diskio.h`, `ffconf.h`). `disk_initialize()` keeps the current clock if the card is already initialized. Buffers not aligned to 4 bytes are copied through an internal buffer block by block.
+FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 only) implements `sdio_disk_initialize()`, `sdio_disk_read()`, `sdio_disk_write()` (blocking), `sdio_disk_status()` and `sdio_disk_ioctl()` on this driver, so that the application can dispatch `disk_*()` to them (the recorder switches between SPI and SDIO by `lib/pico_fatfs_customized/diskio_dispatch.c`). Define `SDIO_DISKIO_AS_DEFAULT` to define `disk_*()` calling them directly (as the test program does). The application provides FatFs sources and include paths (`ff.h`, `diskio.h`, `ffconf.h`). `sdio_disk_initialize()` keeps the current clock if the card is already initialized. Buffers not aligned to 4 bytes (FatFs passes the user buffer directly for whole sectors, e.g. at a file position of 6 bytes per frame of 24-bit stereo) are copied through a staging buffer of `SDIO_DISKIO_STAGE_BLOCKS` (8) blocks, written / read by multiple block commands of up to 8 blocks.
 
 `sdio_write_blocks_start()` calculates CRC16 of all blocks on the CPU (in RAM, see Design), sends CMD24 / CMD25 and starts DMA. Transfer, CRC status and busy wait between blocks run on PIO + DMA without the CPU. `sdio_write_blocks_poll()` sends CMD12 after multiple blocks and returns `SDIO_OK` when the card is no longer busy.
 
@@ -50,7 +50,7 @@ FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 
 - Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
 - Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
 - CRC16 of the 4 DAT lines is calculated at once as CRC64 of the whole bit stream by x^64 + x^48 + x^20 + 1 (the line polynomial with x replaced by x^4), whose remainder is the 4 CRC16 already interleaved in bus order. The sparse polynomial needs only a few shifts and XORs per 32-bit word without tables. The first version with table lookups for each line took about 100 us per block on RP2040 (CPU time before each write, `start (CPU blocked)` of the test) and about 16 us with CRC64 (`start (CPU blocked)` of 64 blocks: 5.9 ms -> 1.0 ms)
-- Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB, div 3), delay 0 and 1 without bypass both worked
+- Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB), at div 3 (20.8 MHz) all settings but (1, bypass) worked, and at div 2.5 (25 MHz) all settings worked and (1, bypass) failed once in 20. No calibration yet: the setting is fixed by `SDIO_RX_DELAY_DEFAULT` / `SDIO_RX_BYPASS_DEFAULT`
 
 ## Test program (`test/`)
 
@@ -62,7 +62,7 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | `d` | dump end of LBA 0 (partition table) |
 | `s` | scan rx timing (delay 0-1, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
 | `0`-`1`, `b` | set rx delay, toggle input sync bypass |
-| `c` | next clock divider (3, 4, 6, 2.5, 10) |
+| `c` | next clock divider (2.5, 3, 4, 6, 10) |
 | `k` | next chunk size (blocks per command: 1 / 8 / 16 / 32 / 64; 1 uses CMD24 as FatFs does for 512 bytes access) |
 | `m` | next write size (16 / 64 / 256 / 1024 MB) |
 | `r` | read benchmark (16 MB from LBA 0, non-destructive) |

@@ -542,7 +542,14 @@ int sdio_init(void)
 #if defined(SDIO_CLK_DIV_INT)
     sdio_set_clock_divider(SDIO_CLK_DIV_INT, SDIO_CLK_DIV_FRAC);
 #else
-    sdio_set_clock_divider((uint16_t)((clock_get_hz(clk_sys) + 2 * SDIO_CLK_MAX_HZ - 1) / (2 * SDIO_CLK_MAX_HZ)), 0);
+    // smallest divider in 0.5 steps not exceeding SDIO_CLK_MAX_HZ (e.g. 2.5 at 125 MHz, 3 at 150 MHz):
+    // with x.5, PIO cycles alternate between x and x+1 sys clocks, but one SD clock (2 PIO cycles)
+    // has always the same period, only the duty is 40:60 or so
+    {
+        uint32_t h = (uint32_t)((clock_get_hz(clk_sys) + SDIO_CLK_MAX_HZ - 1) / SDIO_CLK_MAX_HZ);  // div = h / 2
+        if (h < 2) h = 2;
+        sdio_set_clock_divider((uint16_t)(h / 2), (uint8_t)((h & 1u) ? 128 : 0));
+    }
 #endif
     sdio_set_rx_timing(SDIO_RX_DELAY_DEFAULT, SDIO_RX_BYPASS_DEFAULT);
     _card_ready = true;

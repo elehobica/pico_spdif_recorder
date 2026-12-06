@@ -60,6 +60,9 @@ static uint32_t signal_history_filtered_neg[NUM_SIGNALS] = {~0UL, ~0UL};
 static bool core1_running = false;
 static BYTE fs_type = 0;
 static float card_size_gb = 0.0f;
+// max sampling frequency to record: S/PDIF input above it is ignored (treated as no signal)
+// raised to 192 KHz after mount by SDIO; SPI is kept at 96 KHz because its bandwidth margin for 192 KHz is not confirmed
+static spdif_rx_samp_freq_t max_samp_freq = SAMP_FREQ_96000;
 volatile static bool stable_flg = false;
 volatile static bool lost_stable_flg = false;
 enum class signal_event_t {
@@ -134,8 +137,7 @@ static void _spdif_rx_init()
         .flags = SPDIF_RX_FLAGS_ALL
     };
 
-    // sampling frequencies above 96 KHz are not supported for recording: ignore them (treated as no signal)
-    spdif_rx_set_max_samp_freq(SAMP_FREQ_96000);
+    spdif_rx_set_max_samp_freq(max_samp_freq);
     spdif_rx_start(&spdif_rx_config);
     spdif_rx_set_callback_on_stable(_on_stable_func);
     spdif_rx_set_callback_on_lost_stable(_on_lost_stable_func);
@@ -231,6 +233,10 @@ static bool _fatfs_init()
         return false;
     }
     printf("FATFS mount ok (%s)\r\n", sdio ? "SDIO" : "SPI");
+    if (sdio) {
+        max_samp_freq = SAMP_FREQ_192000;
+        spdif_rx_set_max_samp_freq(max_samp_freq);
+    }
 
     // Print card info
     fs_type = fs.fs_type;
@@ -263,6 +269,7 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     _print_card_info();
     printf("---------------------------\r\n");
     printf(" bit resolution:   %d bits\r\n", static_cast<int>(bits_per_sample));
+    printf(" max samp freq:    %5.1f KHz\r\n", static_cast<float>(max_samp_freq) * 1e-3f);
     printf(" auto blank split: %s\r\n", spdif_rec_wav::get_auto_blank_split() ? "on" : "off");
     printf(" RF64 WAV:         %s\r\n", spdif_rec_wav::get_support_rf64_wav() ? "on" : "off");
     printf(" verbose:          %s\r\n", spdif_rec_wav::get_verbose() ? "on" : "off");

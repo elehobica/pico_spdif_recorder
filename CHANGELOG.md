@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ### Added
 * Add microSD access by 4-bit SD bus (SDIO) with PIO and DMA on the board with DAT0-3 also wired to GP8-11, detected at boot without card or pull-ups, with sampling timing calibrated at mount (SPI is used on the board without the wiring, or if the card is still in SPI mode after SPI firmware until power cycle; a board with only the SDIO wiring is also supported)
 ### Changed
+* Accept S/PDIF input up to 192.0 KHz when the microSD card is accessed by SDIO (up to 96.0 KHz by SPI as before)
 * Show version, board and card info in help ('h' command) as well as at boot
 
 ## [1.1.0] - 2026-10-21

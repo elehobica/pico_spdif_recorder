@@ -8,7 +8,7 @@
 ## Overview
 * Hi-Res recorder from S/PDIF input to WAV files on microSD card
 * Bit resolution: 16bit or 24bit (2ch)
-* Sampling frequency: 44.1 KHz, 48.0 KHz, 88.2 KHz, 96.0 KHz
+* Sampling frequency: 44.1 KHz, 48.0 KHz, 88.2 KHz, 96.0 KHz, and 176.4 KHz, 192.0 KHz with microSD card by SDIO (input above the supported frequency is treated as no signal)
 * Recording only, no monitoring or playback functions
 
 ## Supported Board and Peripheral Devices
@@ -152,7 +152,7 @@ $ make -j4
 * Manual immediate split of WAV file without gap
 
 ### WAV file size and RF64
-* Standard WAV (RIFF) file is limited to 4 GB because of its 32-bit size fields. (about 2 hours 4 minutes in 24bit 96.0 KHz)
+* Standard WAV (RIFF) file is limited to 4 GB because of its 32-bit size fields. (about 2 hours 4 minutes in 24bit 96.0 KHz, about 1 hour 2 minutes in 24bit 192.0 KHz)
 * RF64 WAV support off (default): WAV file is split immediately without gap before reaching 4 GB.
 * RF64 WAV support on: WAV file is not split by its size, and it is finalized as RF64 ([EBU Tech 3306](https://tech.ebu.ch/publications/tech3306)) only if it exceeds 4 GB.
   * WAV file of 4 GB or less is standard WAV (RIFF) with 80 bytes header including `JUNK` chunk reserved for `ds64` chunk of RF64.

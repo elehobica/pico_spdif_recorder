@@ -8,7 +8,7 @@
 ## Overview
 * Hi-Res recorder from S/PDIF input to WAV files on microSD card
 * Bit resolution: 16bit or 24bit (2ch)
-* Sampling frequency: 44.1 KHz, 48.0 KHz, 88.2 KHz, 96.0 KHz, and 176.4 KHz, 192.0 KHz with microSD card by SDIO (input above the supported frequency is treated as no signal)
+* Sampling frequency: 44.1 KHz, 48.0 KHz, 88.2 KHz, 96.0 KHz, and 176.4 KHz, 192.0 KHz with microSD card by SDIO and recommended card (see [Card recommendation](#card-recommendation-for-hi-res-recording); input above the supported frequency is treated as no signal)
 * Recording only, no monitoring or playback functions
 
 ## Supported Board and Peripheral Devices
@@ -173,13 +173,14 @@ $ make -j4
 ### Card recommendation for Hi-Res recording
 * The most severe situation for bandwidth is to start suceeeding track recording when previous long-time track more than 20 minutes has to be closed.
 * With following recommended microSD cards, recording in 24bit 96.0 KHz will be stable as far as experimentally confirmed.
+* 176.4 KHz and 192.0 KHz (microSD card by SDIO only) are supported only with Samsung PRO Plus 256GB and Kioxia Exceria G2 256GB below. Other cards are not supported for them: audio gaps were observed with a lower grade card, whose write latency sometimes exceeded the buffer margin (about 79 ms at 192.0 KHz).
 * Format micorSD card in exFAT with [official SD Card Formatter](https://www.sdcard.org/downloads/formatter/) before usage. 
 
 | # | Vendor | Product Name | Part Number | Comment |
 ----|----|----|----|----
-| 1 | Samsung | PRO Plus 256GB | MB-MD256SA | 24bit/96KHz is stable. |
-| 1 | Kioxia | Exceria G2 256GB | LMEX2L256GG2 | 24bit/96KHz is stable. |
-| 3 | SanDisk | Extreme PRO 256GB | SDSQXCD-256G-GN6MA | 24bit/96KHz is stable. |
+| 1 | Samsung | PRO Plus 256GB | MB-MD256SA | 24bit/96KHz is stable. 24bit/192KHz (SDIO) is stable. |
+| 1 | Kioxia | Exceria G2 256GB | LMEX2L256GG2 | 24bit/96KHz is stable. 24bit/192KHz (SDIO) is stable. |
+| 3 | SanDisk | Extreme PRO 256GB | SDSQXCD-256G-GN6MA | 24bit/96KHz is stable. 176.4KHz / 192KHz are not supported (less margin than the above two). |
 
 <img src="doc/samsung-pro-plus-256gb.jpg" width="80" /> <img src="doc/kioxia_exceria_g2_256g.jpg" width="80" /> <img src="doc/sandisk-extreme-pro-256gb.jpg" width="80" />
 

@@ -288,7 +288,7 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     printf(" 'f' to toggle RF64 WAV (*2)\r\n");
     printf(" 'v' to toggle verbose\r\n");
     printf(" 'a' [exp] toggle async write (SDIO only) (*2)\r\n");
-    printf(" 'p' [test] next preset size of the first file of recording (0 / 1024 / 2048 / 3072 MB)\r\n");
+    printf(" 'p' [test] next preset size of the first file of recording (0 / 1024 / 2048 / 3072 / 4080 MB)\r\n");
     if (picoW) {
         printf(" 'w' to configure wifi (*2)\r\n");
     }
@@ -665,7 +665,12 @@ int main()
                 }
             } else if (c == 'p') {
                 // [test] emulate a long recording by presetting the first file of recording (prepared at standby start)
-                const uint32_t mbytes = (wav_file::get_test_preset_mbytes() + 1024) % 4096;
+                // 4080 MB: 15 MB before the forced split at 4 GB without RF64 (MAX_TOTAL_BYTES = 4095 MB)
+                static constexpr uint32_t PRESET_MBYTES[] = {0, 1024, 2048, 3072, 4080};
+                static constexpr int NUM_PRESETS = sizeof(PRESET_MBYTES) / sizeof(PRESET_MBYTES[0]);
+                int idx = 0;
+                while (idx < NUM_PRESETS && PRESET_MBYTES[idx] != wav_file::get_test_preset_mbytes()) idx++;
+                const uint32_t mbytes = PRESET_MBYTES[(idx + 1) % NUM_PRESETS];
                 wav_file::set_test_preset_mbytes(mbytes);
                 printf("[test] preset: %lu MB (applied to the file prepared at next standby start)\r\n", static_cast<unsigned long>(mbytes));
             } else if (c == 'v') {

@@ -237,7 +237,7 @@ static bool _fatfs_init()
     if (sdio) {
         max_samp_freq = SAMP_FREQ_192000;
         spdif_rx_set_max_samp_freq(max_samp_freq);
-        wav_file::enable_async_write();  // [experiment]
+        wav_file::set_async_write(true);  // [experiment]
     }
 
     // Print card info
@@ -277,6 +277,8 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     printf(" verbose:          %s\r\n", spdif_rec_wav::get_verbose() ? "on" : "off");
     printf(" folder to rec:    %03d\r\n", spdif_rec_wav::get_folder());
     printf(" suffix to rec:    %03d\r\n", spdif_rec_wav::get_suffix());
+    printf(" [test] preset:    %lu MB\r\n", static_cast<unsigned long>(wav_file::get_test_preset_mbytes()));
+    printf(" [exp] async write: %s\r\n", spdif_rec_wav::get_async_write() ? "on" : "off");
     printf("---------------------------\r\n");
     printf("[serial interface help]\r\n");
     printf(" ' ' to start/stop recording\r\n");
@@ -285,6 +287,8 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     printf(" 'b' to toggle auto blank split (*3)\r\n");
     printf(" 'f' to toggle RF64 WAV (*2)\r\n");
     printf(" 'v' to toggle verbose\r\n");
+    printf(" 'a' [exp] toggle async write (SDIO only) (*2)\r\n");
+    printf(" 'p' [test] next preset size of the first file of recording (0 / 1024 / 2048 / 3072 MB)\r\n");
     if (picoW) {
         printf(" 'w' to configure wifi (*2)\r\n");
     }
@@ -653,6 +657,17 @@ int main()
                         _led_disp_error(main_error_t::FLASH_PROGRAM_ERROR);
                     }
                 }
+            } else if (c == 'a') {
+                // [experiment] async write of WAV data by SDIO: on: 2 halves of WAV buffer, off: blocking as before
+                if (pico_fatfs_get_interface() == PICO_FATFS_IF_SDIO && !spdif_rec_wav::is_standby() && !spdif_rec_wav::is_recording()) {
+                    wav_file::set_async_write(!spdif_rec_wav::get_async_write());
+                    printf("[exp] async write: %s\r\n", spdif_rec_wav::get_async_write() ? "on" : "off");
+                }
+            } else if (c == 'p') {
+                // [test] emulate a long recording by presetting the first file of recording (prepared at standby start)
+                const uint32_t mbytes = (wav_file::get_test_preset_mbytes() + 1024) % 4096;
+                wav_file::set_test_preset_mbytes(mbytes);
+                printf("[test] preset: %lu MB (applied to the file prepared at next standby start)\r\n", static_cast<unsigned long>(mbytes));
             } else if (c == 'v') {
                 bool verbose = !spdif_rec_wav::get_verbose();
                 spdif_rec_wav::set_verbose(verbose);

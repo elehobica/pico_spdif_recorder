@@ -52,6 +52,9 @@ public:
     static bool get_support_rf64_wav();
     static void set_verbose(const bool flag);
     static bool get_verbose();
+    // [experiment] async write of WAV data (set by wav_file::set_async_write(), only while not standby / recording)
+    static void set_async_write(const bool flag);
+    static bool get_async_write();
     static void set_folder(const int folder_num);
     static int get_folder();
     static int get_suffix();
@@ -106,8 +109,8 @@ protected:
 
     // === Private class constants ===
     static constexpr int SPDIF_QUEUE_LENGTH = NUM_SUB_FRAME_BUF - 1;
-    // [experiment] buffers per WAV data write: half of the WAV buffer of wav_file (async write by SDIO)
-    static constexpr int WRITE_BUFS = NUM_SUB_FRAME_BUF / 4;
+    // [experiment] buffers per WAV data write: half of the WAV buffer of wav_file with async write, whole without it
+    static int _write_bufs() { return _async_write ? NUM_SUB_FRAME_BUF / 4 : NUM_SUB_FRAME_BUF / 2; }
     static constexpr int RECORD_CMD_QUEUE_LENGTH = 2;
     static constexpr int ERROR_QUEUE_LENGTH = 10;
     static constexpr int LOG_QUEUE_LENGTH = 16;
@@ -146,6 +149,7 @@ protected:
     static bool _auto_blank_split;
     static bool _support_rf64_wav;
     static bool _verbose;
+    static volatile bool _async_write;
     static queue_t _spdif_queue;
     static queue_t _log_queue;
     static queue_t _record_cmd_queue;

@@ -49,6 +49,7 @@ bool           spdif_rec_wav::_recording_flag = false;
 bool           spdif_rec_wav::_auto_blank_split = true;
 bool           spdif_rec_wav::_support_rf64_wav = false;
 bool           spdif_rec_wav::_verbose = false;
+volatile bool  spdif_rec_wav::_async_write = false;
 queue_t        spdif_rec_wav::_spdif_queue;
 queue_t        spdif_rec_wav::_log_queue;
 queue_t        spdif_rec_wav::_record_cmd_queue;
@@ -100,6 +101,16 @@ void spdif_rec_wav::set_verbose(const bool flag)
 bool spdif_rec_wav::get_verbose()
 {
     return _verbose;
+}
+
+void spdif_rec_wav::set_async_write(const bool flag)
+{
+    _async_write = flag;
+}
+
+bool spdif_rec_wav::get_async_write()
+{
+    return _async_write;
 }
 
 void spdif_rec_wav::set_folder(const int folder_num)
@@ -270,7 +281,7 @@ void spdif_rec_wav::record_process_loop()
             while (true) {
                 uint queue_level = queue_get_level(&_spdif_queue);
                 cur.record_queue_ratio(static_cast<float>(queue_level) / SPDIF_QUEUE_LENGTH);
-                if (queue_level >= WRITE_BUFS) {
+                if (queue_level >= _write_bufs()) {
                     while (queue_level > 0) {
                         sub_frame_buf_info_t buf_info;
                         // check blank status
@@ -293,7 +304,7 @@ void spdif_rec_wav::record_process_loop()
                         buf_accum++;
                         last_buf_id = (buf_info.buf_id + 1) % NUM_SUB_FRAME_BUF;
                         // write file depending on the conditions
-                        if (queue_level == 1 || buf_info.buf_id >= NUM_SUB_FRAME_BUF - 1 || buf_accum >= WRITE_BUFS) {
+                        if (queue_level == 1 || buf_info.buf_id >= NUM_SUB_FRAME_BUF - 1 || buf_accum >= _write_bufs()) {
                             uint32_t sub_frame_count = buf_info.sub_frame_count * buf_accum;
                             cur.write(buf_ptr, sub_frame_count);
                             if (cur.is_sync_required()) {

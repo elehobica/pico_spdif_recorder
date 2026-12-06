@@ -77,6 +77,15 @@ static inline FRESULT _wrap_f_truncate(FIL* fp)
     return f_truncate(fp);
 }
 
+static inline FRESULT _wrap_f_expand(FIL* fp, FSIZE_t fsz, BYTE opt)
+{
+    _blocking_wait_core0_grant();
+    return f_expand(fp, fsz, opt);
+}
+
+// [test] file right after the preset area to fragment it
+static constexpr const char* TEST_BLOCKER_FILENAME = "test_blocker.dat";
+
 static inline FRESULT _wrap_f_sync(FIL* fp)
 {
     _blocking_wait_core0_grant();
@@ -106,13 +115,25 @@ static inline FSIZE_t _wrap_f_tell(FIL* fp)
 /-----------------*/
 uint32_t wav_file::_wav_buf[WAV_BUF_WORDS];
 int wav_file::_wav_half = 0;
+uint32_t wav_file::_test_preset_mbytes = 0;
 
 /*------------------------/
 /  Public class functions
 /------------------------*/
-void wav_file::enable_async_write()
+void wav_file::set_async_write(const bool flag)
 {
-    sdio_disk_set_async_buffer(_wav_buf, sizeof(_wav_buf));
+    sdio_disk_set_async_buffer(flag ? _wav_buf : nullptr, flag ? sizeof(_wav_buf) : 0);
+    spdif_rec_wav::set_async_write(flag);
+}
+
+void wav_file::set_test_preset_mbytes(const uint32_t mbytes)
+{
+    _test_preset_mbytes = mbytes;
+}
+
+uint32_t wav_file::get_test_preset_mbytes()
+{
+    return _test_preset_mbytes;
 }
 
 /*-----------------/
@@ -145,6 +166,13 @@ wav_file::wav_file(const uint32_t suffix, const uint32_t sample_freq, const bits
     }
     _filename = std::string(wav_filename);
 
+    // [test] preset only for the file prepared at standby start (core1 doesn't access the file meanwhile)
+    // aligned also to 4 bytes as recorded data (written by multiple of 4 bytes): otherwise the file position
+    // would make FatFs pass unaligned buffers, which SDIO diskio writes block by block through its staging buffer
+    const uint64_t test_block_align = (static_cast<uint32_t>(_bits_per_sample)/8) * NUM_CHANNELS * 4;
+    const uint64_t test_preset_bytes = spdif_rec_wav::is_recording() ? 0 :
+        static_cast<uint64_t>(_test_preset_mbytes) * 1024 * 1024 / test_block_align * test_block_align;
+
     _drain_core0_grant();
     for ( ; ; ) {
         FRESULT fr;     /* FatFs return code */
@@ -159,10 +187,31 @@ wav_file::wav_file(const uint32_t suffix, const uint32_t sample_freq, const bits
         _rf64_reserved = _rf64_requested && _fil.obj.fs->fs_type == FS_EXFAT;
         _header_size = wav_header::generate(buf, _sample_freq, static_cast<uint16_t>(_bits_per_sample), NUM_CHANNELS, _rf64_reserved, 0);
 
+        // [test] allocate clusters to emulate large file without writing actual data
+        uint64_t test_t0 = 0;
+        if (test_preset_bytes > 0) {
+            test_t0 = _micros();
+            fr = _wrap_f_expand(&_fil, _header_size + test_preset_bytes, 1);
+            if (fr != FR_OK) {
+                spdif_rec_wav::log_printf("[test] preset failed at f_expand (%d)\r\n", fr);
+                break;
+            }
+        }
+
         fr = _wrap_f_write(&_fil, buf, _header_size, &bw);
         if (fr != FR_OK || bw != _header_size) break;
         fr = _wrap_f_sync(&_fil);
         if (fr != FR_OK) break;
+
+        if (test_preset_bytes > 0) {
+            fr = _test_preset(test_preset_bytes);
+            if (fr != FR_OK) {
+                spdif_rec_wav::log_printf("[test] preset failed (%d)\r\n", fr);
+                break;
+            }
+            spdif_rec_wav::log_printf("[test] preset %llu bytes for \"%s\" (%llu ms)\r\n", test_preset_bytes, _filename.c_str(),
+                                      (_micros() - test_t0) / 1000);
+        }
 
         return;
     }
@@ -417,14 +466,57 @@ FRESULT wav_file::_stepwise_seek(const FSIZE_t pos)
     return fr;
 }
 
+FRESULT wav_file::_test_preset(const uint64_t preset_bytes)
+{
+    // [test] emulate FAT chain of large file actually recorded
+    FRESULT fr;
+    const FSIZE_t data_end = _header_size + preset_bytes;
+    if (_fil.obj.fs->fs_type == FS_EXFAT) {
+        // the area allocated by f_expand is contiguous chain without FAT, which makes seek unrealistically fast
+        // and causes FAT chain of whole area to be written at once by f_sync during recording when fragmented later.
+        // therefore, fragment it here by blocker file allocated right after the area and write FAT chain by f_sync
+        static FIL blocker;  // static not to consume core0 stack
+        UINT bw;
+        // remove existing one in advance because f_open with FA_CREATE_ALWAYS reuses its cluster hole
+        // instead of the cluster right after the preset area suggested by f_expand
+        fr = _wrap_f_unlink(TEST_BLOCKER_FILENAME);
+        if (fr != FR_OK && fr != FR_NO_FILE) return fr;
+        fr = _wrap_f_open(&blocker, TEST_BLOCKER_FILENAME, FA_WRITE | FA_CREATE_NEW);
+        if (fr != FR_OK) return fr;
+        fr = _wrap_f_write(&blocker, "x", 1, &bw);
+        if (fr != FR_OK) return fr;
+        fr = _wrap_f_close(&blocker);
+        if (fr != FR_OK) return fr;
+        // extend by 1 cluster (overwritten by recording data later)
+        const FSIZE_t cluster_bytes = static_cast<FSIZE_t>(_fil.obj.fs->csize) * FF_MAX_SS;
+        fr = _stepwise_seek(data_end + cluster_bytes);
+        if (fr != FR_OK) return fr;
+        if (_fil.obj.stat == 2) {
+            spdif_rec_wav::log_printf("[test] WARNING: preset area of \"%s\" is still contiguous\r\n", _filename.c_str());
+        }
+        fr = _wrap_f_sync(&_fil);
+        if (fr != FR_OK) return fr;
+    }
+    // seek to the end of preset data as if it has been recorded
+    // (backward seek following FAT chain from the head on exFAT, forward on FAT32)
+    fr = _stepwise_seek(data_end);
+    if (fr != FR_OK) return fr;
+    _total_bytes = preset_bytes;
+    _next_sync_bytes = _total_bytes + PERIODIC_SYNC_BYTES;
+    return FR_OK;
+}
+
 uint32_t wav_file::_write_core(const uint32_t* buff, const uint32_t sub_frame_count)
 {
     FRESULT fr;     /* FatFs return code */
     UINT bw;
 
-    // [experiment] convert into the half not being written (wait if its async write is not finished)
-    uint32_t* const wav_buf = &_wav_buf[_wav_half * WAV_BUF_HALF_WORDS];
-    _wav_half ^= 1;
+    // [experiment] with async write, convert into the half not being written (wait if its write is not finished)
+    uint32_t* wav_buf = _wav_buf;
+    if (spdif_rec_wav::get_async_write()) {
+        wav_buf = &_wav_buf[_wav_half * WAV_BUF_HALF_WORDS];
+        _wav_half ^= 1;
+    }
     if (!sdio_disk_wait_buffer(wav_buf, WAV_BUF_HALF_WORDS * 4)) {
         spdif_rec_wav::report_error(spdif_rec_wav::error_type_t::WAV_DATA_WRITE_FAIL);
     }

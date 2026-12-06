@@ -20,7 +20,13 @@ public:
 
     // === Public class functions ===
     // functions called from core0
-    static void enable_async_write();  // [experiment] async write of WAV data by SDIO
+    // [experiment] async write of WAV data by SDIO (call only while not standby / recording)
+    static void set_async_write(const bool flag);
+    // [test] preset size of the file prepared at standby start (the first file of recording) to emulate a long
+    // recording: clusters are allocated (fragmented on exFAT like a recorded file) and the file position is
+    // moved to the end of them without writing data
+    static void set_test_preset_mbytes(const uint32_t mbytes);
+    static uint32_t get_test_preset_mbytes();
 
     // === Constructor and Destructor ===
     // called from core0
@@ -62,10 +68,12 @@ protected:
     static constexpr int WAV_BUF_HALF_WORDS = WAV_BUF_WORDS / 2;
     static uint32_t _wav_buf[WAV_BUF_WORDS];
     static int _wav_half;
+    static uint32_t _test_preset_mbytes;
 
     // === Private member functions ===
     // functions called from core0
     FRESULT _stepwise_seek(const FSIZE_t pos);
+    FRESULT _test_preset(const uint64_t preset_bytes);
     // functions called from core0 and core1
     uint64_t _get_truncate_bytes() const;
     // functions called from core1

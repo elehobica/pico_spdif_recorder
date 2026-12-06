@@ -49,7 +49,7 @@ FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 
 - Commands are written to the CMD state machine by DMA. The token stream must not run dry in the middle of a command: a stalled `out` stretches a bit while the clock keeps running, and the card ignores the command by CRC error. With the CPU writing the FIFO (interrupts disabled), about 1 in 30000 commands failed with COM_CRC_ERROR on hardware, probably by stalls of flash (XIP) access
 - Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
 - Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
-- CRC16 of the 4 DAT lines is calculated at once as CRC64 of the whole bit stream by x^64 + x^48 + x^20 + 1 (the line polynomial with x replaced by x^4), whose remainder is the 4 CRC16 already interleaved in bus order. The sparse polynomial needs only a few shifts and XORs per 32-bit word without tables. The first version with table lookups for each line took about 100 us per block on RP2040 (CPU time before each write, `start (CPU blocked)` of the test), a large part of single block access time (to be confirmed with this version)
+- CRC16 of the 4 DAT lines is calculated at once as CRC64 of the whole bit stream by x^64 + x^48 + x^20 + 1 (the line polynomial with x replaced by x^4), whose remainder is the 4 CRC16 already interleaved in bus order. The sparse polynomial needs only a few shifts and XORs per 32-bit word without tables. The first version with table lookups for each line took about 100 us per block on RP2040 (CPU time before each write, `start (CPU blocked)` of the test) and about 16 us with CRC64 (`start (CPU blocked)` of 64 blocks: 5.9 ms -> 1.0 ms)
 - Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB, div 3), delay 0 and 1 without bypass both worked
 
 ## Test program (`test/`)
@@ -79,13 +79,19 @@ Host test of the CRC functions (in `lib/pico_sdio/test`, `-I..` points to `lib/p
 
 ## Status and open points
 
-- Built for Pico and Pico 2. Not tested on hardware yet
-- Unverified points to check on hardware:
-  - sampling phase (`s` command) at each clock divider
-  - CRC status token timing after the end bit of write data, and that busy starts within 16 clocks after the CRC status token
-  - "OUT EXEC" honors delay cycles of the executed instruction (used for the 16-clock wait)
+- Built for Pico and Pico 2. Tested on Pico (sys clock 125 MHz, SD clock 20.8 MHz, rx delay 1 without bypass) with Samsung PRO Plus 256 GB (exFAT), all with no error:
+
+  | Test | Result | SPI (pico_fatfs, Pico, 31.25 MHz) |
+  |---|---|---|
+  | `r` read 16 MB by 64 blocks | 7037 KB/s | - |
+  | `w` write 64 MB by 64 blocks | 5684 KB/s, latency max 40 ms | - |
+  | `f` FatFs write by 512 bytes | 395 KB/s, latency min 1244 us | 405 KB/s, min 1227 us |
+  | `f` FatFs read by 512 bytes | 2902 KB/s, latency min 167 us | 1617 KB/s, min 289 us |
+
+  Write by 512 bytes is limited by programming time of the card (about 1.2 ms for each single block write) in both interfaces
+- Not tested yet: Pico 2, other cards, SD clock 25 MHz (divider 2.5), long write for the worst latency
 - No retry. On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, the card state is checked by CMD13, CMD12 is sent if the card is in data / rcv state (or the state is unknown) and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. CMD13 also clears the error bits of card status reported for the failed command (e.g. COM_CRC_ERROR, ILLEGAL_COMMAND); otherwise the next command would fail with them. The test program shows the details by `sdio_get_recover_info()`. `sdio_init()` (CMD0) also recovers the card from any state
-- Not done yet: High Speed mode (CMD6), FatFs diskio, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
+- Not done yet: High Speed mode (CMD6), use in the recorder firmware, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
 
 ## References
 

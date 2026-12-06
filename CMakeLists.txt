@@ -61,6 +61,10 @@ if(DEFINED PERIODIC_SYNC_MBYTES)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PERIODIC_SYNC_MBYTES=${PERIODIC_SYNC_MBYTES}u)
 endif()
 
+# DMA channels 2 and 3 are used by pico_spdif_rx (see _spdif_rx_init() in main.cpp), which claims them
+# only while running: keep pico_sdio away from them
+target_compile_definitions(${PROJECT_NAME} PRIVATE SDIO_DMA_CH_EXCLUDE_MASK=0x0cu)
+
 pico_enable_stdio_usb(${PROJECT_NAME} 1)
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 

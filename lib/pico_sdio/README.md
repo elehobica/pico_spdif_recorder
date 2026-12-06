@@ -16,7 +16,7 @@ Proof of concept to replace SPI access of microSD. It is not used by the recorde
 | CMD | GP3 | `SDIO_CMD_PIN` |
 | DAT0 - DAT3 | GP8 - GP11 (consecutive) | `SDIO_DAT0_PIN` |
 
-`SDIO_PIO` (default `pio1`) selects the PIO block. The driver claims 3 state machines and 30 instruction slots of it, and 5 DMA channels by `dma_claim_unused_channel()`.
+`SDIO_PIO` (default `pio1`) selects the PIO block. The driver claims 3 state machines and 30 instruction slots of it, and 5 DMA channels by `dma_claim_unused_channel()`. Channels that another library uses without claiming them all the time must be excluded by `SDIO_DMA_CH_EXCLUDE_MASK` (bit n: channel n): e.g. pico_spdif_rx claims its fixed channels only while running and panics if one of them was claimed by this driver in between (the recorder sets 0x0c for channels 2 and 3).
 
 ### Wiring for both SPI and SDIO firmware
 

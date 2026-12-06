@@ -241,11 +241,25 @@ static int _hw_init(void)
     _sm_clk = (uint)pio_claim_unused_sm(_pio, true);
     _sm_cmd = (uint)pio_claim_unused_sm(_pio, true);
     _sm_dat = (uint)pio_claim_unused_sm(_pio, true);
+    // excluded channels are claimed temporarily with interrupts disabled, so that their owner
+    // (which may claim them in an interrupt, e.g. an alarm) doesn't find them claimed
+    const uint32_t irq_status = save_and_disable_interrupts();
+    uint32_t tmp_claimed = 0;
+    for (uint ch = 0; ch < NUM_DMA_CHANNELS; ch++) {
+        if (((SDIO_DMA_CH_EXCLUDE_MASK >> ch) & 1u) && !dma_channel_is_claimed(ch)) {
+            dma_channel_claim(ch);
+            tmp_claimed |= 1u << ch;
+        }
+    }
     _dma_tx = (uint)dma_claim_unused_channel(true);
     _dma_tx_chain = (uint)dma_claim_unused_channel(true);
     _dma_rx = (uint)dma_claim_unused_channel(true);
     _dma_rx_chain = (uint)dma_claim_unused_channel(true);
     _dma_cmd = (uint)dma_claim_unused_channel(true);
+    for (uint ch = 0; ch < NUM_DMA_CHANNELS; ch++) {
+        if ((tmp_claimed >> ch) & 1u) dma_channel_unclaim(ch);
+    }
+    restore_interrupts(irq_status);
 
     sdio_crc_init();
 

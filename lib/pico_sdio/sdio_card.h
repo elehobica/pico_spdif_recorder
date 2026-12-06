@@ -36,6 +36,12 @@ extern "C" {
 #define SDIO_DAT0_PIN 8
 #endif
 
+// DMA channels not to be claimed (bit n: channel n), for channels another library uses without
+// claiming them all the time (e.g. pico_spdif_rx claims its fixed channels only while running)
+#ifndef SDIO_DMA_CH_EXCLUDE_MASK
+#define SDIO_DMA_CH_EXCLUDE_MASK 0u
+#endif
+
 // maximum number of blocks in one read command / one async write
 #ifndef SDIO_MAX_BLOCKS
 #define SDIO_MAX_BLOCKS 64

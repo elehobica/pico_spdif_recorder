@@ -67,7 +67,8 @@ static PIO _pio = SDIO_PIO;
 static uint _sm_clk, _sm_cmd, _sm_dat;
 static uint _ofs, _ofs_clk;
 static pio_sm_config _cfg_cmd, _cfg_dat;
-static uint _dma_tx, _dma_tx_chain, _dma_rx, _dma_rx_chain;
+static uint _dma_tx, _dma_tx_chain, _dma_rx, _dma_rx_chain, _dma_cmd;
+static uint32_t _cmd_words[8];  // token stream of a command, sent by DMA
 static bool _hw_ready = false;
 static bool _card_ready = false;
 static sdio_card_info_t _info;
@@ -227,6 +228,7 @@ static int _hw_init(void)
     _dma_tx_chain = (uint)dma_claim_unused_channel(true);
     _dma_rx = (uint)dma_claim_unused_channel(true);
     _dma_rx_chain = (uint)dma_claim_unused_channel(true);
+    _dma_cmd = (uint)dma_claim_unused_channel(true);
 
     sdio_crc_init();
 
@@ -370,21 +372,30 @@ static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp)
     }
     if (n & 1) hw[n++] = TOK_JMP(idle);
 
-    // the stream must not run dry in the middle of a command, and R2 (5 words) must not overflow RX FIFO
-    uint32_t save = save_and_disable_interrupts();
+    // The stream must not run dry in the middle of a command (a stalled "out" stretches a bit while the
+    // clock keeps running, and the card gets a CRC error), so it is sent by DMA, which is not delayed by
+    // interrupts or flash (XIP) access of the CPU.
+    // RX FIFO (4 words) doesn't overflow during R2 (5 words): the 5th word is pushed by the padding after
+    // all bits have been sampled, where a stall does no harm
     int rc = SDIO_OK;
     uint64_t t0 = time_us_64();
-    for (int i = 0; i < n; i += 2) {
-        while (pio_sm_is_tx_fifo_full(_pio, _sm_cmd)) {
-            if (time_us_64() - t0 > CMD_TIMEOUT_US) {
-                rc = SDIO_ERR_TIMEOUT;
-                break;
-            }
+    while (dma_channel_is_busy(_dma_cmd)) {  // previous command without response
+        if (time_us_64() - t0 > CMD_TIMEOUT_US) {
+            rc = SDIO_ERR_TIMEOUT;
+            break;
         }
-        if (rc) break;
-        pio_sm_put(_pio, _sm_cmd, ((uint32_t)hw[i] << 16) | hw[i + 1]);
     }
-    if (rt != RESP_R2) restore_interrupts(save);
+    if (rc == SDIO_OK) {
+        for (int i = 0; i < n; i += 2) {
+            _cmd_words[i / 2] = ((uint32_t)hw[i] << 16) | hw[i + 1];
+        }
+        dma_channel_config dc = dma_channel_get_default_config(_dma_cmd);
+        channel_config_set_transfer_data_size(&dc, DMA_SIZE_32);
+        channel_config_set_read_increment(&dc, true);
+        channel_config_set_write_increment(&dc, false);
+        channel_config_set_dreq(&dc, pio_get_dreq(_pio, _sm_cmd, true));
+        dma_channel_configure(_dma_cmd, &dc, &_pio->txf[_sm_cmd], _cmd_words, (uint)(n / 2), true);
+    }
 
     uint32_t w[5] = {0};
     const uint nw = (resp_bits + 31) / 32;
@@ -398,10 +409,10 @@ static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp)
         if (rc) break;
         w[i] = pio_sm_get(_pio, _sm_cmd);
     }
-    if (rt == RESP_R2) restore_interrupts(save);
 
     if (rc == SDIO_ERR_TIMEOUT) {
         _err.cmd_timeout++;
+        dma_channel_abort(_dma_cmd);
         _sm_reset(_sm_cmd);
         return rc;
     }

@@ -16,7 +16,7 @@ Proof of concept to replace SPI access of microSD. It is not used by the recorde
 | CMD | GP3 | `SDIO_CMD_PIN` |
 | DAT0 - DAT3 | GP8 - GP11 (consecutive) | `SDIO_DAT0_PIN` |
 
-`SDIO_PIO` (default `pio1`) selects the PIO block. The driver claims 3 state machines and 30 instruction slots of it, and 4 DMA channels by `dma_claim_unused_channel()`.
+`SDIO_PIO` (default `pio1`) selects the PIO block. The driver claims 3 state machines and 30 instruction slots of it, and 5 DMA channels by `dma_claim_unused_channel()`.
 
 ### Wiring for both SPI and SDIO firmware
 
@@ -46,7 +46,7 @@ FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 
 
 - `sdio_clk` toggles CLK and IRQ flag 7 every PIO cycle, so one SD clock is 2 PIO cycles. `sdio_cmd_dat` (CMD and DAT state machines) syncs to the flag by `wait 0 irq 7` and then runs 2 instruction loops per bit, in lockstep with the clock. All state machines use the same clock divider
 - `sdio_cmd_dat` is driven by 16-bit tokens: `jmp <state>`, or `jmp inline` followed by any instruction (`out exec`). Loop counters are loaded by inline `out x, 16` / `out y, 16`
-- Commands are written to the CMD state machine by the CPU (with interrupts disabled so that the stream does not run dry in the middle of a command)
+- Commands are written to the CMD state machine by DMA. The token stream must not run dry in the middle of a command: a stalled `out` stretches a bit while the clock keeps running, and the card ignores the command by CRC error. With the CPU writing the FIFO (interrupts disabled), about 1 in 30000 commands failed with COM_CRC_ERROR on hardware, probably by stalls of flash (XIP) access
 - Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
 - Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
 - Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB, div 3), delay 0 and 1 without bypass both worked

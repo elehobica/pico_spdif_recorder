@@ -19,3 +19,16 @@ if (NOT TARGET pico_sdio)
         pico_stdlib
     )
 endif()
+
+# FatFs disk I/O layer on pico_sdio (the application provides FatFs sources and include paths)
+if (NOT TARGET pico_sdio_diskio)
+    add_library(pico_sdio_diskio INTERFACE)
+
+    target_sources(pico_sdio_diskio INTERFACE
+        ${CMAKE_CURRENT_LIST_DIR}/sdio_diskio.c
+    )
+
+    target_link_libraries(pico_sdio_diskio INTERFACE
+        pico_sdio
+    )
+endif()

@@ -1,0 +1,215 @@
+/*------------------------------------------------------/
+/ Copyright (c) 2026, Elehobica
+/ Released under the BSD-2-Clause
+/ refer to https://opensource.org/licenses/BSD-2-Clause
+/------------------------------------------------------*/
+
+// FatFs write / read benchmark with the same procedure and output format as
+// the benchmark of pico_fatfs (tests/common/benchmark.cpp) for comparison with SPI:
+// 5 MB file "bench.dat" pre-allocated, written and read by 512 bytes, 2 passes each,
+// speed in KB/s (1 KB = 1000 bytes), latency of each f_write() / f_read() (first one excluded)
+
+#include "fatfs_bench.h"
+
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+
+#include "pico/stdlib.h"
+
+#include "ff.h"
+#include "sdio_card.h"
+
+#if defined(PICO_RP2350)
+#define PICO_STR_LONG "Pico 2 (rp2350)"
+#define PICO_STR "pico2"
+#else
+#define PICO_STR_LONG "Pico (rp2040)"
+#define PICO_STR "pico"
+#endif
+
+static constexpr bool PRE_ALLOCATE = true;
+static constexpr bool SKIP_FIRST_LATENCY = true;
+static constexpr size_t BUF_SIZE = 512;
+static constexpr uint32_t FILE_SIZE_MB = 5;
+static constexpr uint8_t WRITE_COUNT = 2;
+static constexpr uint8_t READ_COUNT = 2;
+static constexpr uint32_t FILE_SIZE = 1000000UL * FILE_SIZE_MB;
+
+static uint32_t _buf32[(BUF_SIZE + 3) / 4];
+static uint8_t* const _bufp = (uint8_t*)_buf32;
+static FATFS _fs;
+static FIL _fil;
+
+// output to console and log (saved to the card on request)
+static char _log[2048];
+static size_t _log_len;
+
+static void _out(const char* fmt, ...)
+{
+    char s[128];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(s, sizeof(s), fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+    if ((size_t)n >= sizeof(s)) n = sizeof(s) - 1;
+    fputs(s, stdout);
+    if (_log_len + n < sizeof(_log)) {
+        for (int i = 0; i < n; i++) _log[_log_len++] = s[i];
+    }
+}
+
+static bool _fail(const char* what, FRESULT fr)
+{
+    printf("%s error %d\n", what, (int)fr);
+    f_close(&_fil);
+    f_unmount("");
+    return false;
+}
+
+bool fatfs_bench()
+{
+    FRESULT fr;
+    UINT br, bw;
+    _log_len = 0;
+
+    _out("=====================\n");
+    _out("== pico_sdio_test ==\n");
+    _out("=====================\n");
+    _out("%s\n", PICO_STR_LONG);
+    _out("SDIO (4-bit) configured\n");
+
+    fr = f_mount(&_fs, "", 1);
+    if (fr != FR_OK) return _fail("mount", fr);
+    unsigned delay;
+    bool bypass;
+    sdio_get_rx_timing(&delay, &bypass);
+    _out("Operation  clk: %5.2f MHz (rx delay %u, bypass %d)\n", sdio_get_clock_hz() / 1e6, delay, bypass ? 1 : 0);
+    _out("mount ok\n");
+    switch (_fs.fs_type) {
+        case FS_FAT12: _out("Type is FAT12\n"); break;
+        case FS_FAT16: _out("Type is FAT16\n"); break;
+        case FS_FAT32: _out("Type is FAT32\n"); break;
+        case FS_EXFAT: _out("Type is EXFAT\n"); break;
+        default: _out("Type is unknown\n"); break;
+    }
+    _out("Card size: %7.2f GB (GB = 1E9 bytes)\n\n", _fs.csize * _fs.n_fatent * 512E-9);
+
+    fr = f_open(&_fil, "bench.dat", FA_READ | FA_WRITE | FA_CREATE_ALWAYS);
+    if (fr != FR_OK) return _fail("open", fr);
+
+    // fill buf with known data
+    for (size_t i = 0; i < (BUF_SIZE - 2); i++) {
+        _bufp[i] = 'A' + (i % 26);
+    }
+    _bufp[BUF_SIZE - 2] = '\r';
+    _bufp[BUF_SIZE - 1] = '\n';
+
+    _out("FILE_SIZE_MB = %lu\n", (unsigned long)FILE_SIZE_MB);
+    _out("BUF_SIZE = %u bytes\n", (unsigned)BUF_SIZE);
+    _out("Starting write test, please wait.\n\n");
+
+    const uint32_t n = FILE_SIZE / BUF_SIZE;
+    _out("write speed and latency\n");
+    _out("speed,max,min,avg\n");
+    _out("KB/Sec,usec,usec,usec\n");
+    for (uint8_t nTest = 0; nTest < WRITE_COUNT; nTest++) {
+        fr = f_lseek(&_fil, 0);
+        if (fr != FR_OK) return _fail("lseek", fr);
+        fr = f_truncate(&_fil);
+        if (fr != FR_OK) return _fail("truncate", fr);
+        if (PRE_ALLOCATE) {
+            fr = f_expand(&_fil, FILE_SIZE, 0);
+            if (fr != FR_OK) return _fail("preallocate", fr);
+        }
+        uint32_t maxLatency = 0;
+        uint32_t minLatency = 9999999;
+        uint32_t totalLatency = 0;
+        bool skipLatency = SKIP_FIRST_LATENCY;
+        uint32_t t = to_ms_since_boot(get_absolute_time());
+        for (uint32_t i = 0; i < n; i++) {
+            uint32_t m = to_us_since_boot(get_absolute_time());
+            fr = f_write(&_fil, _bufp, BUF_SIZE, &bw);
+            if (fr != FR_OK || bw != BUF_SIZE) return _fail("write", fr);
+            m = to_us_since_boot(get_absolute_time()) - m;
+            totalLatency += m;
+            if (skipLatency) {
+                // Wait until first write to SD, not just a copy to the cache.
+                skipLatency = f_tell(&_fil) < 512;
+            } else {
+                if (maxLatency < m) maxLatency = m;
+                if (minLatency > m) minLatency = m;
+            }
+        }
+        fr = f_sync(&_fil);
+        if (fr != FR_OK) return _fail("f_sync", fr);
+        t = to_ms_since_boot(get_absolute_time()) - t;
+        const float s = f_size(&_fil);
+        _out("%7.4f, %lu, %lu, %lu\n", s / t, (unsigned long)maxLatency, (unsigned long)minLatency, (unsigned long)(totalLatency / n));
+    }
+
+    _out("\n");
+    _out("Starting read test, please wait.\n\n");
+    _out("read speed and latency\n");
+    _out("speed,max,min,avg\n");
+    _out("KB/Sec,usec,usec,usec\n");
+    for (uint8_t nTest = 0; nTest < READ_COUNT; nTest++) {
+        fr = f_rewind(&_fil);
+        if (fr != FR_OK) return _fail("rewind", fr);
+        uint32_t maxLatency = 0;
+        uint32_t minLatency = 9999999;
+        uint32_t totalLatency = 0;
+        bool skipLatency = SKIP_FIRST_LATENCY;
+        uint32_t t = to_ms_since_boot(get_absolute_time());
+        for (uint32_t i = 0; i < n; i++) {
+            _bufp[BUF_SIZE - 1] = 0;
+            uint32_t m = to_us_since_boot(get_absolute_time());
+            fr = f_read(&_fil, _bufp, BUF_SIZE, &br);
+            if (fr != FR_OK || br != BUF_SIZE) return _fail("read", fr);
+            m = to_us_since_boot(get_absolute_time()) - m;
+            totalLatency += m;
+            if (_bufp[BUF_SIZE - 1] != '\n') {
+                printf("data check error\n");
+                return _fail("data check", FR_OK);
+            }
+            if (skipLatency) {
+                skipLatency = false;
+            } else {
+                if (maxLatency < m) maxLatency = m;
+                if (minLatency > m) minLatency = m;
+            }
+        }
+        t = to_ms_since_boot(get_absolute_time()) - t;
+        const float s = f_size(&_fil);
+        _out("%7.4f, %lu, %lu, %lu\n", s / t, (unsigned long)maxLatency, (unsigned long)minLatency, (unsigned long)(totalLatency / n));
+    }
+    printf("\nDone\n");
+
+    printf("Save log to file? (y/n): ");
+    int c;
+    do {
+        c = getchar();
+    } while (c != 'y' && c != 'Y' && c != 'n' && c != 'N');
+    printf("%c\n", c);
+    if (c == 'y' || c == 'Y') {
+        const char* filename = "benchmark_" PICO_STR "_SDIO.log";
+        printf("Saving log to %s...\n", filename);
+        FIL log_file;
+        fr = f_open(&log_file, filename, FA_WRITE | FA_CREATE_ALWAYS);
+        if (fr != FR_OK) {
+            printf("Error opening log file: %d\n", (int)fr);
+        } else {
+            fr = f_write(&log_file, _log, _log_len, &bw);
+            if (fr != FR_OK) {
+                printf("Error writing to log file: %d\n", (int)fr);
+            } else {
+                printf("Log saved successfully.\n");
+            }
+            f_close(&log_file);
+        }
+    }
+    f_close(&_fil);
+    f_unmount("");
+    return true;
+}

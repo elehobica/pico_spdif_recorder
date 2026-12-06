@@ -38,6 +38,8 @@ sdio_write_blocks_start(buf, lba, count);      // async, count <= SDIO_MAX_BLOCK
 while (sdio_write_blocks_poll() == SDIO_BUSY) { /* other work */ }
 ```
 
+FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 only) implements `disk_initialize()`, `disk_read()`, `disk_write()` (blocking) and `disk_ioctl()` on this driver. The application provides FatFs sources and include paths (`ff.h`, `diskio.h`, `ffconf.h`). `disk_initialize()` keeps the current clock if the card is already initialized. Buffers not aligned to 4 bytes are copied through an internal buffer block by block.
+
 `sdio_write_blocks_start()` calculates CRC16 of all blocks on the CPU (in RAM), sends CMD24 / CMD25 and starts DMA. Transfer, CRC status and busy wait between blocks run on PIO + DMA without the CPU. `sdio_write_blocks_poll()` sends CMD12 after multiple blocks and returns `SDIO_OK` when the card is no longer busy.
 
 ## Design
@@ -64,10 +66,13 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 | `m` | next write size (16 / 64 / 256 / 1024 MB) |
 | `r` | read benchmark (16 MB from LBA 0, non-destructive) |
 | `w` | write benchmark and verify, **destroys data** in the middle of the card (asks `y`) |
+| `f` | FatFs benchmark, same procedure and output as pico_fatfs (see below); needs an exFAT / FAT formatted card |
 | `e` | error counters and card status (CMD13) |
 | `p` | levels, functions and pulls of GP2-5, GP8-11 (also before init) |
 
 The write benchmark uses two buffers and prepares the next data while the current write is running. It shows time of `sdio_write_blocks_start()` (CPU blocked, mostly CRC calculation), latency of each command until the card is not busy, its histogram and the LBA of the worst latency.
+
+The FatFs benchmark (`test/fatfs_bench.cpp`) follows the benchmark of [pico_fatfs](https://github.com/elehobica/pico_fatfs) (`tests/common/benchmark.cpp`) for comparison with SPI: FatFs and `ffconf.h` of the pico_fatfs submodule, file `bench.dat` of 5 MB pre-allocated by `f_expand()`, written and read by 512 bytes (single block commands), 2 passes each, speed in KB/s (1 KB = 1000 bytes) including `f_sync()`, and max / min / avg latency of each `f_write()` / `f_read()` (the first one excluded from max / min). It can save the log as `benchmark_pico_SDIO.log` (`benchmark_pico2_SDIO.log` for Pico 2). Differences: USB serial instead of UART, `disk_write()` returns after the end of busy (SPI version waits for busy at the next command), and no LED. Run it before `w`, which overwrites the middle of the card and may break the file system.
 
 Host test of the CRC functions: `gcc -O2 -Wall -I.. test/crc_host_test.c -o crc_host_test && ./crc_host_test` (in `lib/pico_sdio/test`, `-I..` points to this folder).
 

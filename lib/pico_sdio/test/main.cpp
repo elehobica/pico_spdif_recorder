@@ -17,6 +17,7 @@
 #include "pico/stdlib.h"
 
 #include "sdio_card.h"
+#include "fatfs_bench.h"
 
 // pins connected to DAT0 / DAT3 through resistors for SPI firmware (MISO, CS)
 static constexpr uint PROTECT_PINS[] = {4, 5};
@@ -312,6 +313,7 @@ static void _help()
     printf(" m: next write size (16 / 64 / 256 / 1024 MB)\n");
     printf(" r: read benchmark (16 MB from LBA 0)\n");
     printf(" w: write benchmark + verify (DESTRUCTIVE, middle of card)\n");
+    printf(" f: FatFs benchmark (same as pico_fatfs, creates bench.dat on formatted card)\n");
     printf(" e: error counters and card status\n");
     printf(" p: pin levels (without card init)\n");
     printf(" h: help\n");
@@ -372,6 +374,7 @@ int main()
                 break;
             case 'r': _read_bench(); break;
             case 'w': _write_bench(); break;
+            case 'f': fatfs_bench(); break;
             case 'e': _print_errors(); break;
             case 'p': _print_pins(); break;
             case 'h': _help(); break;

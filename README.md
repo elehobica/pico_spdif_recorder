@@ -56,7 +56,7 @@ The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired t
 | 15 | GP11 | DAT3 | CD/DAT3 | 2 | also to GP5 through 220 - 330 Ohm |
 
 Note:
-* The firmware detects the SDIO wiring at boot by checking that GP4 / GP5 are connected to GP8 / GP11 (without card and without pull-ups). Without the SDIO wiring, SPI is used
+* The firmware detects this wiring at boot by checking that GP4 / GP5 are connected to GP8 / GP11 (without card and without pull-ups) and uses SDIO. On other boards it tries SPI first and then SDIO, so a board with only the SDIO wiring (GP4 / GP5 not wired) also works by SDIO
 * CMD and DAT0-3 use the internal pull-ups of Pico. External pull-ups (10 - 100 kOhm) are optional
 * Place the series resistors to GP4 / GP5 near the branch point
 * A card accessed by SPI (e.g. by older firmware) stays in SPI mode until power off. The firmware then falls back to SPI; turn the power off and on to use SDIO

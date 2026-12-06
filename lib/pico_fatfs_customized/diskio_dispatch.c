@@ -16,7 +16,7 @@
 #include "sdio_card.h"
 #include "sdio_diskio.h"
 
-#define SDIO_INIT_TRIES 3  // tries of SDIO initialization before falling back to SPI in auto mode
+#define SDIO_INIT_TRIES 3  // tries of SDIO initialization in auto mode
 
 DSTATUS spi_disk_initialize(BYTE drv);
 DSTATUS spi_disk_status(BYTE drv);
@@ -29,12 +29,12 @@ static pico_fatfs_if_t _mode = PICO_FATFS_IF_SPI;
 static pico_fatfs_if_t _if = PICO_FATFS_IF_SPI;
 static bool _wiring_checked = false;
 static bool _wiring = false;
-static bool _auto_sdio_failed = false;  // the card is likely in SPI mode, which only power off resets
+static pico_fatfs_if_t _auto_first = PICO_FATFS_IF_SPI;  // interface tried first in auto mode
 
 void pico_fatfs_set_interface(pico_fatfs_if_t mode)
 {
     _mode = mode;
-    _auto_sdio_failed = false;
+    if (_wiring_checked) _auto_first = _wiring ? PICO_FATFS_IF_SDIO : PICO_FATFS_IF_SPI;
 }
 
 pico_fatfs_if_t pico_fatfs_get_interface_mode(void)
@@ -117,32 +117,63 @@ static void _release_sdio_pins(const pico_fatfs_spi_config_t* cfg)
     }
 }
 
+static DSTATUS _init_sdio(BYTE drv, const pico_fatfs_spi_config_t* cfg, int tries)
+{
+    _release_spi_pins(cfg);
+    _if = PICO_FATFS_IF_SDIO;
+    DSTATUS st = STA_NOINIT;
+    for (int i = 0; i < tries && (st & STA_NOINIT); i++) {
+        st = sdio_disk_initialize(drv);
+    }
+    if (st & STA_NOINIT) _release_sdio_pins(cfg);
+    return st;
+}
+
+static DSTATUS _init_spi(BYTE drv)
+{
+    _if = PICO_FATFS_IF_SPI;
+    return spi_disk_initialize(drv);  // assigns SPI pins
+}
+
+// auto mode:
+//   board wired for both (SDIO wiring detected): SDIO, then SPI if failed (e.g. the card was accessed by SPI
+//     and stays in SPI mode until power off; SPI is tried first after that)
+//   otherwise (SPI-only board or SDIO-only board): SPI, then SDIO if failed (on an SDIO-only board, SPI fails
+//     without response as MISO / CS are not wired, and the card stays in SD mode as DAT3 is kept high by
+//     its pull-up; SDIO is tried first after SDIO worked)
+static DSTATUS _init_auto(BYTE drv, const pico_fatfs_spi_config_t* cfg)
+{
+    if (!_wiring_checked) {
+        _wiring = _detect_sdio_wiring(cfg);
+        _wiring_checked = true;
+        _auto_first = _wiring ? PICO_FATFS_IF_SDIO : PICO_FATFS_IF_SPI;
+    }
+    DSTATUS st;
+    if (_auto_first == PICO_FATFS_IF_SDIO) {
+        st = _init_sdio(drv, cfg, SDIO_INIT_TRIES);
+        if (!(st & STA_NOINIT)) return st;
+        if (_wiring) _auto_first = PICO_FATFS_IF_SPI;
+        return _init_spi(drv);
+    }
+    st = _init_spi(drv);
+    if (!(st & STA_NOINIT) || _wiring) return st;  // with SDIO wiring, SDIO failed already (card in SPI mode)
+    st = _init_sdio(drv, cfg, SDIO_INIT_TRIES);
+    if (!(st & STA_NOINIT)) {
+        _auto_first = PICO_FATFS_IF_SDIO;
+        return st;
+    }
+    _if = PICO_FATFS_IF_SPI;
+    return st;
+}
+
 DSTATUS disk_initialize(BYTE drv)
 {
     const pico_fatfs_spi_config_t* cfg = spi_disk_get_config();
-    bool use_sdio = (_mode == PICO_FATFS_IF_SDIO);
-    if (_mode == PICO_FATFS_IF_AUTO && !_auto_sdio_failed) {
-        if (!_wiring_checked) {
-            _wiring = _detect_sdio_wiring(cfg);
-            _wiring_checked = true;
-        }
-        use_sdio = _wiring;
+    switch (_mode) {
+        case PICO_FATFS_IF_SDIO: return _init_sdio(drv, cfg, 1);
+        case PICO_FATFS_IF_AUTO: return _init_auto(drv, cfg);
+        default:                 return _init_spi(drv);
     }
-    if (use_sdio) {
-        _release_spi_pins(cfg);
-        _if = PICO_FATFS_IF_SDIO;
-        const int tries = (_mode == PICO_FATFS_IF_AUTO) ? SDIO_INIT_TRIES : 1;
-        for (int i = 0; i < tries; i++) {
-            const DSTATUS st = sdio_disk_initialize(drv);
-            if (!(st & STA_NOINIT)) return st;
-        }
-        if (_mode == PICO_FATFS_IF_SDIO) return STA_NOINIT;
-        // auto: fall back to SPI (e.g. the card was accessed by SPI and stays in SPI mode until power off)
-        _auto_sdio_failed = true;
-        _release_sdio_pins(cfg);
-    }
-    _if = PICO_FATFS_IF_SPI;
-    return spi_disk_initialize(drv);
 }
 
 DSTATUS disk_status(BYTE drv)

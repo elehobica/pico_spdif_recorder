@@ -181,6 +181,7 @@ $ make -j4
 | 1 | Samsung | PRO Plus 256GB | MB-MD256SA | 24bit/96KHz is stable. 24bit/192KHz (SDIO) is stable. |
 | 1 | Kioxia | Exceria G2 256GB | LMEX2L256GG2 | 24bit/96KHz is stable. 24bit/192KHz (SDIO) is stable. |
 | 3 | SanDisk | Extreme PRO 256GB | SDSQXCD-256G-GN6MA | 24bit/96KHz is stable. 176.4KHz / 192KHz are not supported (less margin than the above two). |
+| 3 | SanDisk | Ultra Go 128GB | SDSQUGN-128G-GN6MN | 24bit/96KHz is expected to be stable (24bit/192KHz (SDIO) with 4 GB split had no error, with the same margin as Extreme PRO). 176.4KHz / 192KHz are not supported. |
 
 <img src="doc/samsung-pro-plus-256gb.jpg" width="80" /> <img src="doc/kioxia_exceria_g2_256g.jpg" width="80" /> <img src="doc/sandisk-extreme-pro-256gb.jpg" width="80" />
 

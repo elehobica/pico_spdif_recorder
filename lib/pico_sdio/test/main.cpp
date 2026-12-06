@@ -148,7 +148,7 @@ static void _scan_rx_timing()
     sdio_get_rx_timing(&delay0, &bypass0);
     printf("rx timing scan (20 x read 8 blocks at LBA 0 + CMD13 for each)\n");
     for (int bypass = 0; bypass <= 1; bypass++) {
-        for (unsigned delay = 0; delay <= 3; delay++) {
+        for (unsigned delay = 0; delay <= 1; delay++) {
             sdio_set_rx_timing(delay, bypass);
             int ok = 0, crc = 0, other = 0;
             for (int t = 0; t < 20; t++) {
@@ -306,7 +306,7 @@ static void _help()
     printf(" i: init card\n");
     printf(" d: dump end of LBA 0 (partition table)\n");
     printf(" s: scan rx timing\n");
-    printf(" 0-3: rx delay (keep bypass), b: toggle input sync bypass\n");
+    printf(" 0-1: rx delay (keep bypass), b: toggle input sync bypass\n");
     printf(" c: next clock divider\n");
     printf(" k: next chunk size (8 / 16 / 32 / 64 blocks)\n");
     printf(" m: next write size (16 / 64 / 256 / 1024 MB)\n");
@@ -342,7 +342,7 @@ int main()
             case 'i': _init(); clk_idx = 0; break;
             case 'd': _dump_sector0(); break;
             case 's': _scan_rx_timing(); break;
-            case '0': case '1': case '2': case '3': {
+            case '0': case '1': {
                 bool bypass;
                 sdio_get_rx_timing(nullptr, &bypass);
                 sdio_set_rx_timing((unsigned)(c - '0'), bypass);

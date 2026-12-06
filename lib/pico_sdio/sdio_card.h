@@ -82,7 +82,7 @@ const char* sdio_result_str(int result);
 int sdio_set_clock_divider(uint16_t div_int, uint8_t div_frac);
 uint32_t sdio_get_clock_hz(void);
 // sampling phase of CMD / DAT input:
-//   delay: extra PIO cycles (half SD clock each) after sync to clock, bypass: bypass input synchronizers
+//   delay: extra PIO cycle (half SD clock) after sync to clock (0 or 1), bypass: bypass input synchronizers
 void sdio_set_rx_timing(unsigned delay, bool bypass);
 void sdio_get_rx_timing(unsigned* delay, bool* bypass);
 

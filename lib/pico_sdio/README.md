@@ -47,7 +47,7 @@ while (sdio_write_blocks_poll() == SDIO_BUSY) { /* other work */ }
 - Commands are written to the CMD state machine by the CPU (with interrupts disabled so that the stream does not run dry in the middle of a command)
 - Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
 - Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
-- Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (one step is half an SD clock), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. Not verified on hardware
+- Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB, div 3), delay 0 and 1 without bypass both worked
 
 ## Test program (`test/`)
 
@@ -57,8 +57,8 @@ Build with `./build_docker.sh sdio_test` in the repository root (outputs `build_
 |---|---|
 | `i` | init card, show CID / CSD, clock |
 | `d` | dump end of LBA 0 (partition table) |
-| `s` | scan rx timing (delay 0-3, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
-| `0`-`3`, `b` | set rx delay, toggle input sync bypass |
+| `s` | scan rx timing (delay 0-1, bypass off / on) by reading 8 blocks + CMD13, 20 times each |
+| `0`-`1`, `b` | set rx delay, toggle input sync bypass |
 | `c` | next clock divider (3, 4, 6, 2.5, 10) |
 | `k` | next chunk size (blocks per command: 8 / 16 / 32 / 64) |
 | `m` | next write size (16 / 64 / 256 / 1024 MB) |
@@ -78,7 +78,7 @@ Host test of the CRC functions: `gcc -O2 -Wall -I.. test/crc_host_test.c -o crc_
   - sampling phase (`s` command) at each clock divider
   - CRC status token timing after the end bit of write data, and that busy starts within 16 clocks after the CRC status token
   - "OUT EXEC" honors delay cycles of the executed instruction (used for the 16-clock wait)
-- No retry. On error, DMA is aborted, the DAT state machine is reset and CMD12 is sent
+- No retry. On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, CMD12 is sent and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. `sdio_init()` (CMD0) also recovers the card from any state
 - Not done yet: High Speed mode (CMD6), FatFs diskio, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
 
 ## References

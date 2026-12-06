@@ -182,6 +182,20 @@ static int _wait_dat0_high(uint32_t timeout_us)
     return SDIO_OK;
 }
 
+static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp);
+
+// abort data transfer and bring the card back to transfer state
+//  CMD12 is sent whatever the response of the read / write command was, because the card may have
+//  accepted the command even if its response could not be received correctly. If the card is already
+//  in transfer state, CMD12 is an illegal command and only costs the command timeout
+static void _recover_data(void)
+{
+    uint32_t r;
+    _abort_dat();
+    (void)_cmd(12, 0, RESP_R1, &r);
+    (void)_wait_dat0_high(BUSY_TIMEOUT_US);
+}
+
 static int _hw_init(void)
 {
     if (_hw_ready) return SDIO_OK;
@@ -297,7 +311,7 @@ uint32_t sdio_get_clock_hz(void)
 
 void sdio_set_rx_timing(unsigned delay, bool bypass)
 {
-    if (delay > 31) delay = 31;
+    if (delay > 1) delay = 1;  // delay 2 or more shifts sampling by a whole bit
     _rx_delay = delay;
     _rx_bypass = bypass;
     if (_hw_ready && _wstate == WST_IDLE) _apply_rx_timing();
@@ -582,15 +596,14 @@ static int _read_chunk(uint32_t* buf, uint32_t lba, uint32_t n)
     uint32_t r;
     int rc = _cmd(n == 1 ? 17 : 18, _card_addr(lba), RESP_R1, &r);
     if (rc) {
-        _abort_dat();
+        _recover_data();
         return rc;
     }
     uint64_t t0 = time_us_64();
     while (dma_hw->ch[_dma_rx_chain].read_addr != end || dma_channel_is_busy(_dma_rx) || dma_channel_is_busy(_dma_rx_chain)) {
         if (time_us_64() - t0 > READ_TIMEOUT_US) {
             _err.data_timeout++;
-            _abort_dat();
-            if (n > 1) _cmd(12, 0, RESP_R1B, &r);
+            _recover_data();
             return SDIO_ERR_TIMEOUT;
         }
     }
@@ -671,7 +684,7 @@ int sdio_write_blocks_start(const void* buf, uint32_t lba, uint32_t count)
     uint32_t r;
     int rc = _cmd(count == 1 ? 24 : 25, _card_addr(lba), RESP_R1, &r);
     if (rc) {
-        _abort_dat();
+        _recover_data();
         return rc;
     }
     _start_chain(_dma_tx_chain, _dma_tx);
@@ -729,8 +742,7 @@ int sdio_write_blocks_poll(void)
     return _w_result;
 
 abort:
-    _abort_dat();
-    if (_w_count > 1) _cmd(12, 0, RESP_R1B, &r);
+    _recover_data();
     _wstate = WST_IDLE;
     return _w_result;
 }

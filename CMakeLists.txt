@@ -64,6 +64,10 @@ endif()
 # DMA channels 2 and 3 are used by pico_spdif_rx (see _spdif_rx_init() in main.cpp), which claims them
 # only while running: keep pico_sdio away from them
 target_compile_definitions(${PROJECT_NAME} PRIVATE SDIO_DMA_CH_EXCLUDE_MASK=0x0cu)
+# RAM is nearly full (the heap must hold the queues of spdif_rec_wav): the staging buffer of
+# sdio_diskio is used only for buffers not aligned to 4 bytes, which the recorder never passes
+# (WAV data is written from aligned buffers at file positions of multiples of 4), so keep it 1 block
+target_compile_definitions(${PROJECT_NAME} PRIVATE SDIO_DISKIO_STAGE_BLOCKS=1)
 
 pico_enable_stdio_usb(${PROJECT_NAME} 1)
 pico_enable_stdio_uart(${PROJECT_NAME} 0)

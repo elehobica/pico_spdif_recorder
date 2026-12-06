@@ -40,7 +40,7 @@ while (sdio_write_blocks_poll() == SDIO_BUSY) { /* other work */ }
 
 FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 only) implements `disk_initialize()`, `disk_read()`, `disk_write()` (blocking) and `disk_ioctl()` on this driver. The application provides FatFs sources and include paths (`ff.h`, `diskio.h`, `ffconf.h`). `disk_initialize()` keeps the current clock if the card is already initialized. Buffers not aligned to 4 bytes are copied through an internal buffer block by block.
 
-`sdio_write_blocks_start()` calculates CRC16 of all blocks on the CPU (in RAM), sends CMD24 / CMD25 and starts DMA. Transfer, CRC status and busy wait between blocks run on PIO + DMA without the CPU. `sdio_write_blocks_poll()` sends CMD12 after multiple blocks and returns `SDIO_OK` when the card is no longer busy.
+`sdio_write_blocks_start()` calculates CRC16 of all blocks on the CPU (in RAM, see Design), sends CMD24 / CMD25 and starts DMA. Transfer, CRC status and busy wait between blocks run on PIO + DMA without the CPU. `sdio_write_blocks_poll()` sends CMD12 after multiple blocks and returns `SDIO_OK` when the card is no longer busy.
 
 ## Design
 
@@ -49,6 +49,7 @@ FatFs disk I/O layer: `sdio_diskio.c` (CMake target `pico_sdio_diskio`, drive 0 
 - Commands are written to the CMD state machine by DMA. The token stream must not run dry in the middle of a command: a stalled `out` stretches a bit while the clock keeps running, and the card ignores the command by CRC error. With the CPU writing the FIFO (interrupts disabled), about 1 in 30000 commands failed with COM_CRC_ERROR on hardware, probably by stalls of flash (XIP) access
 - Write: TX DMA follows a chain of control blocks for each block (tokens + start bit, 512 bytes data, CRC16, tokens after block). The DAT state machine sends the block and the end bit, releases the lines and receives the CRC status token on DAT0 without a gap, then waits 16 clocks and waits for the end of busy (DAT0 high). RX DMA collects CRC status of each block and an end marker after the last busy
 - Read: TX DMA repeats a 2-word token for each block, RX DMA follows a chain of control blocks (data, CRC). CRC16 is checked on the CPU after the transfer
+- CRC16 of the 4 DAT lines is calculated at once as CRC64 of the whole bit stream by x^64 + x^48 + x^20 + 1 (the line polynomial with x replaced by x^4), whose remainder is the 4 CRC16 already interleaved in bus order. The sparse polynomial needs only a few shifts and XORs per 32-bit word without tables. The first version with table lookups for each line took about 100 us per block on RP2040 (CPU time before each write, `start (CPU blocked)` of the test), a large part of single block access time (to be confirmed with this version)
 - Sampling phase of CMD / DAT input can be adjusted at run time by `sdio_set_rx_timing(delay, bypass)`. `delay` patches the delay field of `wait 0 irq 7` before the receive loops (0 or 1, one step is half an SD clock; 2 or more would shift sampling by a whole bit), `bypass` bypasses the input synchronizers (2 sys clocks of delay). During init (400 kHz) delay 0 is used, after that `SDIO_RX_DELAY_DEFAULT` (1). Rough estimate for div 3 at 125 MHz (tick 24 ns): data is sampled about 8 ns after the falling edge with (delay 0, sync), 32 ns with (1, sync), 24 ns with (0, bypass); card output delay is up to 14 ns at Default Speed. On hardware (Samsung 256 GB, div 3), delay 0 and 1 without bypass both worked
 
 ## Test program (`test/`)
@@ -74,7 +75,7 @@ The write benchmark uses two buffers and prepares the next data while the curren
 
 The FatFs benchmark (`test/fatfs_bench.cpp`) follows the benchmark of [pico_fatfs](https://github.com/elehobica/pico_fatfs) (`tests/common/benchmark.cpp`) for comparison with SPI: FatFs and `ffconf.h` of the pico_fatfs submodule, file `bench.dat` of 5 MB pre-allocated by `f_expand()`, written and read by 512 bytes (single block commands), 2 passes each, speed in KB/s (1 KB = 1000 bytes) including `f_sync()`, and max / min / avg latency of each `f_write()` / `f_read()` (the first one excluded from max / min). It can save the log as `benchmark_pico_SDIO.log` (`benchmark_pico2_SDIO.log` for Pico 2). Differences: USB serial instead of UART, `disk_write()` returns after the end of busy (SPI version waits for busy at the next command), and no LED. Run it before `w`, which overwrites the middle of the card and may break the file system.
 
-Host test of the CRC functions: `gcc -O2 -Wall -I.. test/crc_host_test.c -o crc_host_test && ./crc_host_test` (in `lib/pico_sdio/test`, `-I..` points to this folder).
+Host test of the CRC functions (in `lib/pico_sdio/test`, `-I..` points to `lib/pico_sdio`): `gcc -O2 -Wall -I.. crc_host_test.c -o crc_host_test && ./crc_host_test`. It compares CRC16 of random data with a bit serial reference.
 
 ## Status and open points
 

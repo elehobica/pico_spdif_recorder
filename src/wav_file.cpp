@@ -11,6 +11,8 @@
 #include <cmath>
 
 #include "wav_file_status.h"
+#include "diskio.h"
+#include "sdio_diskio.h"
 
 /*-----------------/
 /  Local function
@@ -102,11 +104,16 @@ static inline FSIZE_t _wrap_f_tell(FIL* fp)
 /*-----------------/
 /  Class variables
 /-----------------*/
-uint32_t wav_file::_wav_buf[SPDIF_BLOCK_SIZE*3/4 * NUM_SUB_FRAME_BUF / 2];
+uint32_t wav_file::_wav_buf[WAV_BUF_WORDS];
+int wav_file::_wav_half = 0;
 
 /*------------------------/
 /  Public class functions
 /------------------------*/
+void wav_file::enable_async_write()
+{
+    sdio_disk_set_async_buffer(_wav_buf, sizeof(_wav_buf));
+}
 
 /*-----------------/
 /  Constructor
@@ -415,22 +422,29 @@ uint32_t wav_file::_write_core(const uint32_t* buff, const uint32_t sub_frame_co
     FRESULT fr;     /* FatFs return code */
     UINT bw;
 
+    // [experiment] convert into the half not being written (wait if its async write is not finished)
+    uint32_t* const wav_buf = &_wav_buf[_wav_half * WAV_BUF_HALF_WORDS];
+    _wav_half ^= 1;
+    if (!sdio_disk_wait_buffer(wav_buf, WAV_BUF_HALF_WORDS * 4)) {
+        spdif_rec_wav::report_error(spdif_rec_wav::error_type_t::WAV_DATA_WRITE_FAIL);
+    }
+
     if (_bits_per_sample == bits_per_sample_t::_16BITS) {
         for (int i = 0; i < sub_frame_count; i++) {
-            _wav_buf[i/2] >>= 16;
-            _wav_buf[i/2] |= ((buff[i] >> 12) & 0xffff) << 16;
+            wav_buf[i/2] >>= 16;
+            wav_buf[i/2] |= ((buff[i] >> 12) & 0xffff) << 16;
         }
-        fr = _wrap_f_write_priority(&_fil, static_cast<const void *>(_wav_buf), sub_frame_count*2, &bw);
+        fr = _wrap_f_write_priority(&_fil, static_cast<const void *>(wav_buf), sub_frame_count*2, &bw);
         if (fr != FR_OK || bw != sub_frame_count*2) {
             spdif_rec_wav::report_error(spdif_rec_wav::error_type_t::WAV_DATA_WRITE_FAIL);
         }
     } else if (_bits_per_sample == bits_per_sample_t::_24BITS) {
         for (int i = 0, j = 0; i < sub_frame_count; i += 4, j += 3) {
-            _wav_buf[j+0] = (((buff[i+1] >> 4) & 0x0000ff) << 24) | (((buff[i+0] >> 4) & 0xffffff) >>  0);
-            _wav_buf[j+1] = (((buff[i+2] >> 4) & 0x00ffff) << 16) | (((buff[i+1] >> 4) & 0xffff00) >>  8);
-            _wav_buf[j+2] = (((buff[i+3] >> 4) & 0xffffff) <<  8) | (((buff[i+2] >> 4) & 0xff0000) >> 16);
+            wav_buf[j+0] = (((buff[i+1] >> 4) & 0x0000ff) << 24) | (((buff[i+0] >> 4) & 0xffffff) >>  0);
+            wav_buf[j+1] = (((buff[i+2] >> 4) & 0x00ffff) << 16) | (((buff[i+1] >> 4) & 0xffff00) >>  8);
+            wav_buf[j+2] = (((buff[i+3] >> 4) & 0xffffff) <<  8) | (((buff[i+2] >> 4) & 0xff0000) >> 16);
         }
-        fr = _wrap_f_write_priority(&_fil, static_cast<const void *>(_wav_buf), sub_frame_count*3, &bw);
+        fr = _wrap_f_write_priority(&_fil, static_cast<const void *>(wav_buf), sub_frame_count*3, &bw);
         if (fr != FR_OK || bw != sub_frame_count*3) {
             spdif_rec_wav::report_error(spdif_rec_wav::error_type_t::WAV_DATA_WRITE_FAIL);
         }

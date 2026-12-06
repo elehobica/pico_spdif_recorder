@@ -20,6 +20,7 @@ public:
 
     // === Public class functions ===
     // functions called from core0
+    static void enable_async_write();  // [experiment] async write of WAV data by SDIO
 
     // === Constructor and Destructor ===
     // called from core0
@@ -56,7 +57,11 @@ protected:
     // === Private class functions ===
 
     // === Private class variables ===
-    static uint32_t _wav_buf[SPDIF_BLOCK_SIZE*3/4 * NUM_SUB_FRAME_BUF / 2];
+    // [experiment] two halves: the next data is converted into one half while the other is written (async)
+    static constexpr int WAV_BUF_WORDS = SPDIF_BLOCK_SIZE*3/4 * NUM_SUB_FRAME_BUF / 2;
+    static constexpr int WAV_BUF_HALF_WORDS = WAV_BUF_WORDS / 2;
+    static uint32_t _wav_buf[WAV_BUF_WORDS];
+    static int _wav_half;
 
     // === Private member functions ===
     // functions called from core0

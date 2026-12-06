@@ -270,7 +270,7 @@ void spdif_rec_wav::record_process_loop()
             while (true) {
                 uint queue_level = queue_get_level(&_spdif_queue);
                 cur.record_queue_ratio(static_cast<float>(queue_level) / SPDIF_QUEUE_LENGTH);
-                if (queue_level >= NUM_SUB_FRAME_BUF/2) {
+                if (queue_level >= WRITE_BUFS) {
                     while (queue_level > 0) {
                         sub_frame_buf_info_t buf_info;
                         // check blank status
@@ -293,7 +293,7 @@ void spdif_rec_wav::record_process_loop()
                         buf_accum++;
                         last_buf_id = (buf_info.buf_id + 1) % NUM_SUB_FRAME_BUF;
                         // write file depending on the conditions
-                        if (queue_level == 1 || buf_info.buf_id >= NUM_SUB_FRAME_BUF - 1 || buf_accum >= NUM_SUB_FRAME_BUF/2) {
+                        if (queue_level == 1 || buf_info.buf_id >= NUM_SUB_FRAME_BUF - 1 || buf_accum >= WRITE_BUFS) {
                             uint32_t sub_frame_count = buf_info.sub_frame_count * buf_accum;
                             cur.write(buf_ptr, sub_frame_count);
                             if (cur.is_sync_required()) {

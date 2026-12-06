@@ -106,6 +106,8 @@ protected:
 
     // === Private class constants ===
     static constexpr int SPDIF_QUEUE_LENGTH = NUM_SUB_FRAME_BUF - 1;
+    // [experiment] buffers per WAV data write: half of the WAV buffer of wav_file (async write by SDIO)
+    static constexpr int WRITE_BUFS = NUM_SUB_FRAME_BUF / 4;
     static constexpr int RECORD_CMD_QUEUE_LENGTH = 2;
     static constexpr int ERROR_QUEUE_LENGTH = 10;
     static constexpr int LOG_QUEUE_LENGTH = 16;

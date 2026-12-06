@@ -25,6 +25,7 @@
 #include "sdio_card.h"
 #include "spdif_rx.h"
 #include "spdif_rec_wav.h"
+#include "wav_file.h"
 #include "tf_card.h"
 
 bool picoW = false;
@@ -236,6 +237,7 @@ static bool _fatfs_init()
     if (sdio) {
         max_samp_freq = SAMP_FREQ_192000;
         spdif_rx_set_max_samp_freq(max_samp_freq);
+        wav_file::enable_async_write();  // [experiment]
     }
 
     // Print card info

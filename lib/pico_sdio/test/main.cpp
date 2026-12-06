@@ -168,6 +168,14 @@ static void _scan_rx_timing()
     _print_clock();
 }
 
+static void _print_recover_info()
+{
+    const sdio_recover_info_t* ri = sdio_get_recover_info();
+    printf("    recover #%lu: CMD%u resp %08lx, CMD13 %s status %08lx (state %lu), CMD12 %s\n", (unsigned long)ri->count, ri->failed_cmd,
+           (unsigned long)ri->failed_r1, sdio_result_str(ri->status_result), (unsigned long)ri->status,
+           (unsigned long)((ri->status >> 9) & 0xf), ri->cmd12_sent ? "sent" : "not sent");
+}
+
 static void _read_bench()
 {
     const uint32_t total_blocks = 16 * 2048;  // 16 MB
@@ -180,7 +188,10 @@ static void _read_bench()
         int rc = sdio_read_blocks(_buf[0], lba, _chunk_blocks);
         lat.add((uint32_t)(time_us_64() - t0));
         if (rc) {
-            if (errors < 5) printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            if (errors < 5) {
+                printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+                _print_recover_info();
+            }
             errors++;
         }
     }
@@ -245,6 +256,7 @@ static void _write_bench()
             if (errors < 5) {
                 printf("  write error at LBA %lu: %s (last CMD%u)\n", (unsigned long)lba, sdio_result_str(rc), sdio_get_last_cmd());
                 _print_write_error_info();
+                _print_recover_info();
             }
             errors++;
             if (errors >= 20) break;
@@ -265,7 +277,10 @@ static void _write_bench()
     for (uint32_t lba = lba_start; lba < lba_start + total_blocks; lba += _chunk_blocks) {
         int rc = sdio_read_blocks(_buf[0], lba, _chunk_blocks);
         if (rc) {
-            if (rerr < 5) printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+            if (rerr < 5) {
+                printf("  read error at LBA %lu: %s\n", (unsigned long)lba, sdio_result_str(rc));
+                _print_recover_info();
+            }
             rerr++;
             continue;
         }

@@ -83,7 +83,7 @@ Host test of the CRC functions: `gcc -O2 -Wall -I.. test/crc_host_test.c -o crc_
   - sampling phase (`s` command) at each clock divider
   - CRC status token timing after the end bit of write data, and that busy starts within 16 clocks after the CRC status token
   - "OUT EXEC" honors delay cycles of the executed instruction (used for the 16-clock wait)
-- No retry. On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, CMD12 is sent and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. `sdio_init()` (CMD0) also recovers the card from any state
+- No retry. On error of read / write (including an error of the read / write command response), DMA is aborted, the DAT state machine is reset, the card state is checked by CMD13, CMD12 is sent if the card is in data / rcv state (or the state is unknown) and the end of busy is waited. Without CMD12 the card would stay in data state and ignore following read / write commands. CMD13 also clears the error bits of card status reported for the failed command (e.g. COM_CRC_ERROR, ILLEGAL_COMMAND); otherwise the next command would fail with them. The test program shows the details by `sdio_get_recover_info()`. `sdio_init()` (CMD0) also recovers the card from any state
 - Not done yet: High Speed mode (CMD6), FatFs diskio, auto detection of SPI / SDIO wiring, coexistence with cyw43 (Pico W) in the same PIO
 
 ## References

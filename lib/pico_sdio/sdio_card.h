@@ -111,6 +111,17 @@ uint8_t sdio_get_last_cmd(void);
 // (CRC status token of each block in bits 31:28, "0101" = accepted, then end marker) and blocks of the write
 const uint32_t* sdio_get_write_error_info(uint32_t* received, uint32_t* count);
 
+// debug of the last recovery after a read / write error
+typedef struct {
+    uint32_t count;         // number of recoveries
+    uint8_t failed_cmd;     // last command before the recovery
+    uint32_t failed_r1;     // its response (bits 39:8), all 1 if not received
+    int status_result;      // result of CMD13 in the recovery
+    uint32_t status;        // card status by the CMD13, all 1 if not received
+    bool cmd12_sent;        // CMD12 sent because the card was in data / rcv state or the state was unknown
+} sdio_recover_info_t;
+const sdio_recover_info_t* sdio_get_recover_info(void);
+
 #ifdef __cplusplus
 }
 #endif

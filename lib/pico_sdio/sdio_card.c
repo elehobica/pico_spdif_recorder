@@ -78,6 +78,8 @@ static unsigned _rx_delay = 0;
 static bool _rx_bypass = false;
 static uint32_t _busy_min_us = 0;  // wait before checking busy on DAT0
 static uint8_t _last_cmd = 0;
+static uint32_t _last_r1 = 0xffffffffu;  // response (bits 39:8) of the last command, all 1 if not received
+static sdio_recover_info_t _rec_info;
 static uint32_t _w_dbg_received = 0;  // status words received when the last write error happened
 static uint32_t _w_dbg_count = 0;     // blocks of the write
 
@@ -187,15 +189,28 @@ static int _wait_dat0_high(uint32_t timeout_us)
 static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp);
 
 // abort data transfer and bring the card back to transfer state
-//  CMD12 is sent whatever the response of the read / write command was, because the card may have
-//  accepted the command even if its response could not be received correctly. If the card is already
-//  in transfer state, CMD12 is an illegal command and only costs the command timeout
+//  The card may have accepted the read / write command even if its response could not be received
+//  correctly, so the state is checked by CMD13 (it also clears the error bits reported for the failed
+//  command, otherwise the next command would get them). CMD12 is sent in data / rcv state, or if the
+//  state is unknown (CMD12 in transfer state is an illegal command and only costs the command timeout)
 static void _recover_data(void)
 {
     uint32_t r;
+    _rec_info.failed_cmd = _last_cmd;
+    _rec_info.failed_r1 = _last_r1;
     _abort_dat();
-    (void)_cmd(12, 0, RESP_R1, &r);
+    _rec_info.status = 0xffffffffu;
+    int rc = _cmd(13, (uint32_t)_info.rca << 16, RESP_R1, &r);
+    _rec_info.status_result = rc;
+    _rec_info.cmd12_sent = false;
+    if (rc == SDIO_OK || rc == SDIO_ERR_RESPONSE) _rec_info.status = _last_r1;
+    const uint32_t state = (_rec_info.status >> 9) & 0xfu;
+    if (_rec_info.status == 0xffffffffu || state == 5 || state == 6) {  // unknown, data, rcv
+        (void)_cmd(12, 0, RESP_R1, &r);
+        _rec_info.cmd12_sent = true;
+    }
     (void)_wait_dat0_high(BUSY_TIMEOUT_US);
+    _rec_info.count++;
 }
 
 static int _hw_init(void)
@@ -330,6 +345,7 @@ void sdio_get_rx_timing(unsigned* delay, bool* bypass)
 static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp)
 {
     _last_cmd = idx;
+    _last_r1 = 0xffffffffu;
     const uint resp_bits = (rt == RESP_NONE) ? 0 : (rt == RESP_R2) ? 135 : 47;  // sampled bits after start bit
     uint8_t c[6] = {(uint8_t)(0x40u | idx), (uint8_t)(arg >> 24), (uint8_t)(arg >> 16), (uint8_t)(arg >> 8), (uint8_t)arg, 0};
     c[5] = (uint8_t)((sdio_crc7(c, 5) << 1) | 1u);
@@ -423,6 +439,7 @@ static int _cmd(uint8_t idx, uint32_t arg, resp_t rt, uint32_t* resp)
         }
     }
     const uint32_t r = (uint32_t)(v >> 8);
+    _last_r1 = r;
     if (resp) *resp = r;
     if ((rt == RESP_R1 || rt == RESP_R1B) && (r & R1_ERROR_MASK)) return SDIO_ERR_RESPONSE;
     if (rt == RESP_R1B) return _wait_dat0_high(BUSY_TIMEOUT_US);
@@ -534,6 +551,11 @@ const sdio_error_count_t* sdio_get_error_count(void)
 uint8_t sdio_get_last_cmd(void)
 {
     return _last_cmd;
+}
+
+const sdio_recover_info_t* sdio_get_recover_info(void)
+{
+    return &_rec_info;
 }
 
 const uint32_t* sdio_get_write_error_info(uint32_t* received, uint32_t* count)

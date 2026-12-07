@@ -26,6 +26,9 @@
 #include "spdif_rx.h"
 #include "spdif_rec_wav.h"
 #include "tf_card.h"
+#ifdef DEBUG_BUILD
+#include "wav_file.h"
+#endif
 
 bool picoW = false;
 static constexpr uint PIN_LED = 25;  // PICO_DEFAULT_LED_PIN of Pico
@@ -275,6 +278,10 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     printf(" verbose:          %s\r\n", spdif_rec_wav::get_verbose() ? "on" : "off");
     printf(" folder to rec:    %03d\r\n", spdif_rec_wav::get_folder());
     printf(" suffix to rec:    %03d\r\n", spdif_rec_wav::get_suffix());
+#ifdef DEBUG_BUILD
+    printf(" [debug build]\r\n");
+    printf(" [test] preset:    %lu MB\r\n", static_cast<unsigned long>(wav_file::get_test_preset_mbytes()));
+#endif
     printf("---------------------------\r\n");
     printf("[serial interface help]\r\n");
     printf(" ' ' to start/stop recording\r\n");
@@ -283,6 +290,9 @@ static void _show_help(const bits_per_sample_t bits_per_sample)
     printf(" 'b' to toggle auto blank split (*3)\r\n");
     printf(" 'f' to toggle RF64 WAV (*2)\r\n");
     printf(" 'v' to toggle verbose\r\n");
+#ifdef DEBUG_BUILD
+    printf(" 'p' [test] next preset size of the first file of recording, applied once (0 / 1024 / 2048 / 3072 / 4080 MB)\r\n");
+#endif
     if (picoW) {
         printf(" 'w' to configure wifi (*2)\r\n");
     }
@@ -540,6 +550,20 @@ int main()
 
     sleep_ms(500);  // wait for FATFS to be mounted
 
+    // write the first line of the log file now: the log file takes its first cluster at the first write,
+    // which would fragment the WAV file being recorded if it happened during recording (e.g. at the first split)
+    {
+        char card_if[48];
+        if (pico_fatfs_get_interface() == PICO_FATFS_IF_SDIO) {
+            snprintf(card_if, sizeof(card_if), "SDIO 4-bit %5.2f MHz %s", sdio_get_clock_hz() * 1e-6, sdio_is_high_speed() ? "HS" : "DS");
+        } else {
+            snprintf(card_if, sizeof(card_if), "SPI %5.2f MHz", pico_fatfs_get_clk_fast_freq() * 1e-6);
+        }
+        spdif_rec_wav::log_printf("boot: pico_spdif_recorder ver. %s, board: %s, card: %s %.2f GB, %s\r\n",
+                                  APP_VERSION, _board_name(), _fs_type_name(), card_size_gb, card_if);
+        spdif_rec_wav::process_log_file();  // core1 is idle: written without waiting for grant
+    }
+
     // Discard any input.
     while (getchar_timeout_us(1) != PICO_ERROR_TIMEOUT) {};
 
@@ -651,6 +675,18 @@ int main()
                         _led_disp_error(main_error_t::FLASH_PROGRAM_ERROR);
                     }
                 }
+#ifdef DEBUG_BUILD
+            } else if (c == 'p') {
+                // [test] emulate a long recording by presetting the first file of recording (prepared at standby start)
+                // 4080 MB: 15 MB before the forced split at 4 GB without RF64 (MAX_TOTAL_BYTES = 4095 MB)
+                static constexpr uint32_t PRESET_MBYTES[] = {0, 1024, 2048, 3072, 4080};
+                static constexpr int NUM_PRESETS = sizeof(PRESET_MBYTES) / sizeof(PRESET_MBYTES[0]);
+                int idx = 0;
+                while (idx < NUM_PRESETS && PRESET_MBYTES[idx] != wav_file::get_test_preset_mbytes()) idx++;
+                const uint32_t mbytes = PRESET_MBYTES[(idx + 1) % NUM_PRESETS];
+                wav_file::set_test_preset_mbytes(mbytes);
+                printf("[test] preset: %lu MB (applied once to the file prepared at next standby start)\r\n", static_cast<unsigned long>(mbytes));
+#endif
             } else if (c == 'v') {
                 bool verbose = !spdif_rec_wav::get_verbose();
                 spdif_rec_wav::set_verbose(verbose);

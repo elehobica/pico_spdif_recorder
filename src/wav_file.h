@@ -20,6 +20,13 @@ public:
 
     // === Public class functions ===
     // functions called from core0
+#ifdef DEBUG_BUILD
+    // [test] preset size of the file prepared at standby start (the first file of recording) to emulate a long
+    // recording: contiguous clusters are allocated (like a recorded file) and the file position is
+    // moved to the end of them without writing data
+    static void set_test_preset_mbytes(const uint32_t mbytes);
+    static uint32_t get_test_preset_mbytes();
+#endif
 
     // === Constructor and Destructor ===
     // called from core0
@@ -57,10 +64,16 @@ protected:
 
     // === Private class variables ===
     static uint32_t _wav_buf[SPDIF_BLOCK_SIZE*3/4 * NUM_SUB_FRAME_BUF / 2];
+#ifdef DEBUG_BUILD
+    static uint32_t _test_preset_mbytes;
+#endif
 
     // === Private member functions ===
     // functions called from core0
     FRESULT _stepwise_seek(const FSIZE_t pos);
+#ifdef DEBUG_BUILD
+    FRESULT _test_preset(const uint64_t preset_bytes);
+#endif
     // functions called from core0 and core1
     uint64_t _get_truncate_bytes() const;
     // functions called from core1
@@ -80,9 +93,13 @@ protected:
     float                   _best_bandwidth;
     float                   _worst_bandwidth;
     float                   _worst_queue_ratio;
+    bool                    _header_written;  // header is written by the first data write (on core1)
     bool                    _data_written;
     float                   _truncate_sec;
     uint64_t                _next_sync_bytes;
     volatile bool           _sync_pending;
+#ifdef DEBUG_BUILD
+    uint64_t                _test_preset_bytes;  // [test] preset bytes included in _total_bytes
+#endif
 };
 

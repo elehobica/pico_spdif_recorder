@@ -61,6 +61,14 @@ if(DEFINED PERIODIC_SYNC_MBYTES)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PERIODIC_SYNC_MBYTES=${PERIODIC_SYNC_MBYTES}u)
 endif()
 
+# debug build: adds test commands (e.g. preset of a large file) to the serial interface, not for release
+# (compiler optimization is the same as release: independent of CMAKE_BUILD_TYPE)
+option(DEBUG_BUILD "Build with test commands" OFF)
+if(DEBUG_BUILD)
+    message(STATUS "DEBUG_BUILD=ON")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE DEBUG_BUILD=1)
+endif()
+
 # DMA channels 2 and 3 are used by pico_spdif_rx (see _spdif_rx_init() in main.cpp), which claims them
 # only while running: keep pico_sdio away from them
 target_compile_definitions(${PROJECT_NAME} PRIVATE SDIO_DMA_CH_EXCLUDE_MASK=0x0cu)

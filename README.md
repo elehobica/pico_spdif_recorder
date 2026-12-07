@@ -79,6 +79,7 @@ $ ./build_docker.sh pico      # build only Pico / Pico W      -> build/pico_spdi
 $ ./build_docker.sh pico2     # build only Pico 2 / Pico 2 W  -> build2/pico_spdif_recorder.uf2
 ```
 * Outputs: `build/pico_spdif_recorder.uf2` (Pico / Pico W), `build2/pico_spdif_recorder.uf2` (Pico 2 / Pico 2 W)
+* `./build_docker.sh -d` makes a debug build with test commands on the serial interface (e.g. `p` to preset a large first file of recording to test the forced split at 4 GB without recording for a long time). It is for development only, not for release. The output folders are the same as the release build.
 * Download "*.uf2" on RPI-RP2 or RP2350 drive
 
 ## How to build in local
@@ -141,9 +142,9 @@ $ make -j4
 ### Recording folder and file names
 * A new folder is created in the root directory at every power-on, and all files of the session are recorded in it.
   * Folder name is a 3-digit (or more) number following the existing ones: `001`, `002`, ..., `999`, `1000`, ...
-  * If the last folder is empty (no file, or only WAV files of header size left by power-off during standby), it is deleted and recreated with the same number instead of creating a new one.
+  * If the last folder is empty (no file, or only WAV files of header size or less left by power-off during standby, and the log file with only the line written at boot), it is deleted and recreated with the same number instead of creating a new one.
 * WAV file: `<folder>/<folder>_record_<suffix>.wav` (e.g. `004/004_record_001.wav`). The suffix starts from 1 at every power-on.
-* Log file: `<folder>/log_<folder>.txt` (e.g. `004/log_004.txt`)
+* Log file: `<folder>/log_<folder>.txt` (e.g. `004/log_004.txt`), starting with a line of version, board and card written at boot
 
 ### Recording start/stop/split features
 * Standby recording start while silence and auto start when sound detected

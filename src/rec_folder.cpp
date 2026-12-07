@@ -118,6 +118,9 @@ bool rec_folder::_is_wav_name(const char* name)
 bool rec_folder::_is_empty(const char* folder)
 {
     // empty: only WAV files of header size or less (e.g. left by power off during standby)
+    //        and the log file of the folder with only the line written at boot (smaller than one log message)
+    char log_name[FOLDER_NAME_SIZE + 8];
+    snprintf(log_name, sizeof(log_name), "log_%s.txt", folder);  // same name as spdif_rec_wav::set_folder()
     FRESULT fr = f_opendir(&_dir, folder);
     if (fr != FR_OK) return false;
     bool empty = true;
@@ -128,7 +131,18 @@ bool rec_folder::_is_empty(const char* folder)
             break;
         }
         if (_fno.fname[0] == '\0') break;
-        if ((_fno.fattrib & AM_DIR) || !_is_wav_name(_fno.fname) || _fno.fsize > wav_header::RF64_RESERVED_HEADER_SIZE) {
+        if (_fno.fattrib & AM_DIR) {
+            empty = false;
+            break;
+        }
+        if (strcasecmp(_fno.fname, log_name) == 0) {
+            if (_fno.fsize >= MAX_BOOT_LOG_SIZE) {
+                empty = false;
+                break;
+            }
+            continue;
+        }
+        if (!_is_wav_name(_fno.fname) || _fno.fsize > wav_header::RF64_RESERVED_HEADER_SIZE) {
             empty = false;
             break;
         }

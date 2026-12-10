@@ -18,11 +18,11 @@
 #include "config_wifi.h"
 #include "ConfigParam.h"
 #include "version.h"
-#include "diskio_dispatch.h"
 #include "ff.h"
 #include "ntp_client.h"
 #include "rec_folder.h"
 #include "sdio_card.h"
+#include "sdio_wiring.h"
 #include "spdif_rx.h"
 #include "spdif_rec_wav.h"
 #include "tf_card.h"
@@ -38,6 +38,10 @@ static constexpr uint8_t PIN_PICO_SPDIF_RX_DATA = 15;
 
 static constexpr uint PIN_SWITCH_24BIT      = 6;
 static constexpr uint PIN_BUTTON_START_STOP = 7;
+// microSD SDIO (optional): CLK / CMD shared with SPI SCK / MOSI, DAT0 - DAT3 on 4 consecutive pins
+static constexpr uint PIN_SDIO_CLK  = 2;
+static constexpr uint PIN_SDIO_CMD  = 3;
+static constexpr uint PIN_SDIO_DAT0 = 8;
 
 enum class main_error_t {
     CYW43_INIT_ERROR = 0,
@@ -187,7 +191,7 @@ static const char* _fs_type_name()
 static void _print_card_info()
 {
     printf(" card info: %s %7.2f GB (GB = 1E9 Bytes)\r\n", _fs_type_name(), card_size_gb);
-    if (pico_fatfs_get_interface() == PICO_FATFS_IF_SDIO) {
+    if (pico_fatfs_get_active_interface() == PICO_FATFS_ACTIVE_SDIO) {
         unsigned delay;
         bool bypass;
         sdio_get_rx_timing(&delay, &bypass);
@@ -203,7 +207,8 @@ static bool _fatfs_init()
 {
     static FATFS fs;  // must be static because FATFS keeps referring to it after mount
 
-    // FATFS configuration: SPI pins are also used to detect SDIO wiring (DAT0 / DAT3 connected to MISO / CS)
+    // FATFS configuration: SPI on GP2 - GP5, SDIO on GP2 (CLK), GP3 (CMD) and GP8 - GP11 (DAT0 - DAT3)
+    // (GP6 / GP7 are used for the switch and the button, so the SDIO default of pico_fatfs is not used)
     pico_fatfs_spi_config_t fatfs_spi_config = {
         spi0,
         CLK_SLOW_DEFAULT,
@@ -214,20 +219,39 @@ static bool _fatfs_init()
         PIN_SPI0_MOSI_DEFAULT,
         true  // use internal pullup
     };
-    pico_fatfs_set_config(&fatfs_spi_config);
-    pico_fatfs_set_interface(PICO_FATFS_IF_AUTO);
+    pico_fatfs_set_spi_config(&fatfs_spi_config);
+    pico_fatfs_sdio_config_t fatfs_sdio_config = {
+        pio1,  // pio0 is used by pico_spdif_rx (SDIO needs 30 of 32 instructions)
+        PIN_SDIO_CLK,
+        PIN_SDIO_CMD,
+        PIN_SDIO_DAT0,
+        true,  // High Speed if supported
+        true   // use internal pullup
+    };
+    pico_fatfs_set_sdio_config(&fatfs_sdio_config);
+
+    // board for both (MISO / CS also wired to DAT0 / DAT3): SDIO, then SPI if SDIO fails
+    //   (e.g. the card was accessed by SPI and stays in SPI mode until power off)
+    // otherwise (SPI-only board or SDIO-only board): SPI, then SDIO if SPI fails (on an SDIO-only board,
+    //   SPI fails without response as MISO / CS are not wired, and the card stays in SD mode as DAT3 is
+    //   kept high by its pull-up)
+    const bool wiring = sdio_wiring::detect(fatfs_spi_config.pin_miso, fatfs_spi_config.pin_cs, PIN_SDIO_DAT0);
 
     // Mount FATFS
     FRESULT fr;
     for (int i = 0; i < 5; i++) {
+        pico_fatfs_set_interface(wiring ? PICO_FATFS_IF_AUTO : PICO_FATFS_IF_SPI);
         fr = f_mount(&fs, "", 1);
         if (fr == FR_OK) { break; }
-        if (pico_fatfs_get_interface() == PICO_FATFS_IF_SPI) {
-            pico_fatfs_reboot_spi();
+        pico_fatfs_reboot_spi();  // nothing if SPI is not initialized
+        if (!wiring) {
+            pico_fatfs_set_interface(PICO_FATFS_IF_SDIO);
+            fr = f_mount(&fs, "", 1);
+            if (fr == FR_OK) { break; }
         }
     }
-    const bool sdio = (pico_fatfs_get_interface() == PICO_FATFS_IF_SDIO);
-    if (pico_fatfs_is_sdio_wiring_detected() && !sdio) {
+    const bool sdio = (pico_fatfs_get_active_interface() == PICO_FATFS_ACTIVE_SDIO);
+    if (wiring && fr == FR_OK && !sdio) {
         // the card stays in SPI mode until power off once accessed by SPI (e.g. by SPI firmware)
         printf("SDIO wiring detected, but SDIO failed: fall back to SPI (power cycle to use SDIO)\r\n");
     }
@@ -554,7 +578,7 @@ int main()
     // which would fragment the WAV file being recorded if it happened during recording (e.g. at the first split)
     {
         char card_if[48];
-        if (pico_fatfs_get_interface() == PICO_FATFS_IF_SDIO) {
+        if (pico_fatfs_get_active_interface() == PICO_FATFS_ACTIVE_SDIO) {
             snprintf(card_if, sizeof(card_if), "SDIO 4-bit %5.2f MHz %s", sdio_get_clock_hz() * 1e-6, sdio_is_high_speed() ? "HS" : "DS");
         } else {
             snprintf(card_if, sizeof(card_if), "SPI %5.2f MHz", pico_fatfs_get_clk_fast_freq() * 1e-6);

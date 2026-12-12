@@ -161,7 +161,6 @@ static bool _store_config_param()
     bool result = ConfigParam::instance().finalize();
 
     status = save_and_disable_interrupts();
-    spdif_rx_end();  // in case spdif_rx pending alarm has restarted capture after spdif_rx_end() above
     _spdif_rx_init();
     restore_interrupts(status);
 

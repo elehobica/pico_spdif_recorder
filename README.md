@@ -14,12 +14,15 @@
 ## Supported Board and Peripheral Devices
 * Raspberry Pi Pico or Raspberry Pi Pico W (rp2040)
 * Raspberry Pi Pico 2 or Raspberry Pi Pico 2 W (rp2350)
-* S/PDIF Coaxial or TOSLINK Rx module (DLR1160 or equivalent)
+* S/PDIF Coaxial or TOSLINK Rx module (DLR2180 or equivalent)
 * microSD cards (recommend SD-XC, V30 cards)
 
 ## Pin Assignment & Connection
 
 ![Circuit Diagram](doc/pico_spdif_recorder_circuit.png)
+
+Note:
+* The diagram shows the wiring for both SPI and SDIO of microSD card. For SPI only, see [SPI wiring](#spi-wiring): connect GP4 / GP5 directly and leave GP8-11 unconnected
 
 ### S/PDIF Rx
 | Pico Pin # | GPIO | Function | Connection |
@@ -30,6 +33,14 @@ Note:
 * For Coaxial input or switchable inputs between Coaxial and TOSLINK, refer to [pico_spdif_rx](https://github.com/elehobica/pico_spdif_rx/)
 
 ### microSD card
+microSD card is accessed by SPI or SDIO (4-bit SD bus) depending on the wiring, which is detected by the firmware at boot.
+
+| Interface | Wiring | Sampling frequency |
+----|----|----
+| SPI | GP2-5 | up to 96.0 KHz |
+| SDIO | GP2, GP3 and GP8-11 (and GP4, GP5 through resistors) | up to 192.0 KHz |
+
+#### SPI wiring
 
 | Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # |
 ----|----|----|----|----
@@ -37,29 +48,31 @@ Note:
 |  5 | GP3 | SPI0_TX | CMD | 3 |
 |  6 | GP4 | SPI0_RX | DAT0 | 7 |
 |  7 | GP5 | SPI0_CSn | CD/DAT3 | 2 |
-|  8 | GND | GND | VSS | 6 |
+|  3 | GND | GND | VSS | 6 |
 | 36 | 3V3(OUT) | 3.3V | VDD | 4 |
 
 Note:
-* As for the wire length between Pico and SD card, short wiring as possible is desired, otherwise errors such as Mount error and Write fail will occur.
+* As for the wire length between Pico and SD card, short wiring as possible is desired, otherwise errors such as Mount error and Write fail will occur. This applies to both SPI and SDIO.
+* Leave GP8-11 unconnected if SDIO is not wired, because the firmware also tries SDIO when the card can't be mounted by SPI
 
 #### SDIO (4-bit SD bus) wiring (optional, faster)
-The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired to GP8-11 as below. The wiring above for SPI is kept (with series resistors), so that the same board works with both SPI and SDIO firmware.
+The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired to GP8-11 as below. GP4 and GP5 are connected through series resistors instead of directly, so that the same board works by both SPI and SDIO. GND and 3V3(OUT) are the same as the SPI wiring.
 
 | Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # | Note |
 ----|----|----|----|----|----
 |  4 | GP2 | CLK | CLK | 5 | |
 |  5 | GP3 | CMD | CMD | 3 | |
-| 11 | GP8 | DAT0 | DAT0 | 7 | also to GP4 through 220 - 330 Ohm |
+| 11 | GP8 | DAT0 | DAT0 | 7 | also to GP4 through 330 Ohm |
 | 12 | GP9 | DAT1 | DAT1 | 8 | |
 | 14 | GP10 | DAT2 | DAT2 | 1 | |
-| 15 | GP11 | DAT3 | CD/DAT3 | 2 | also to GP5 through 220 - 330 Ohm |
+| 15 | GP11 | DAT3 | CD/DAT3 | 2 | also to GP5 through 330 Ohm |
 
 Note:
 * The firmware detects this wiring at boot by checking that GP4 / GP5 are connected to GP8 / GP11 (without card and without pull-ups) and uses SDIO. On other boards it tries SPI first and then SDIO, so a board with only the SDIO wiring (GP4 / GP5 not wired) also works by SDIO
 * CMD and DAT0-3 use the internal pull-ups of Pico. External pull-ups (10 - 100 kOhm) are optional
 * Place the series resistors to GP4 / GP5 near the branch point
 * A card accessed by SPI (e.g. by older firmware) stays in SPI mode until power off. The firmware then falls back to SPI; turn the power off and on to use SDIO
+* The interface in use and the supported maximum sampling frequency are shown at boot and by `h` command of the serial interface
 
 ### Button/Switch (Optional)
 | Pico Pin # | GPIO | Function | Connection |
@@ -201,7 +214,7 @@ $ make -j4
 * In case of FAT32 format, timestamp cannot reflect timezone, therefore, it's always shown as UTC+0 time.
 
 ### Card trouble shooting
-* In case of card mount error or fundamental access errors, please confirm with [FatFs test](lib/pico_fatfs_customized/test)
+* In case of card mount error or fundamental access errors, please confirm with [FatFs test](lib/pico_fatfs_customized/test). It accesses the card by SPI only, so it doesn't work on a board with only the SDIO wiring, and the power must be turned off and on after it to use SDIO again
 
 ## WAV Tagger Tool
 The [wav_tagger](wav_tagger/) directory contains a Python tool for post-processing recorded WAV files. It automatically merges or splits WAV files based on album metadata (YAML format) and adds ID3v2.3 tags with UTF-8 encoding. This tool is particularly useful for organizing WAV files recorded with the auto blank split feature.

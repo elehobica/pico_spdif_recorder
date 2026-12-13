@@ -44,11 +44,11 @@ microSD card is accessed by SPI or SDIO (4-bit SD bus) depending on the wiring, 
 
 | Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # |
 ----|----|----|----|----
+|  3 | GND | GND | VSS | 6 |
 |  4 | GP2 | SPI0_SCK | CLK | 5 |
 |  5 | GP3 | SPI0_TX | CMD | 3 |
 |  6 | GP4 | SPI0_RX | DAT0 | 7 |
 |  7 | GP5 | SPI0_CSn | CD/DAT3 | 2 |
-|  3 | GND | GND | VSS | 6 |
 | 36 | 3V3(OUT) | 3.3V | VDD | 4 |
 
 Note:
@@ -60,6 +60,7 @@ The firmware uses 4-bit SD bus instead of SPI if DAT0-3 are additionally wired t
 
 | Pico Pin # | Pin Name | Function | microSD Pin Name | microSD Pin # | Note |
 ----|----|----|----|----|----
+|  3 | GND | GND | VSS | 6 |
 |  4 | GP2 | CLK | CLK | 5 | |
 |  5 | GP3 | CMD | CMD | 3 | |
 | 11 | GP8 | DAT0 | DAT0 | 7 | also to GP4 through 330 Ohm |

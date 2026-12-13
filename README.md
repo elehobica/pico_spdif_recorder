@@ -197,7 +197,7 @@ $ make -j4
 | 3 | SanDisk | Extreme PRO 256GB | SDSQXCD-256G-GN6MA | 24bit/96KHz is stable. 176.4KHz / 192KHz are not supported (less margin than the above two). |
 | 3 | SanDisk | Ultra Go 128GB | SDSQUGN-128G-GN6MN | 24bit/96KHz is expected to be stable (24bit/192KHz (SDIO) with 4 GB split had no error, with the same margin as Extreme PRO). 176.4KHz / 192KHz are not supported. |
 
-<img src="doc/samsung-pro-plus-256gb.jpg" width="80" /> <img src="doc/kioxia_exceria_g2_256g.jpg" width="80" /> <img src="doc/sandisk-extreme-pro-256gb.jpg" width="80" />
+<img src="doc/samsung-pro-plus-256gb.jpg" width="80" /> <img src="doc/kioxia_exceria_g2_256g.jpg" width="80" /> <img src="doc/sandisk-extreme-pro-256gb.jpg" width="80" /> <img src="doc/sandisk-ultra-go-128gb.png" width="80" />
 
 ### Number of files in a folder
 * Opening or creating a file takes longer as the number of files in the directory increases, because the directory is searched linearly, and it gradually reduces the margin against audio gaps.

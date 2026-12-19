@@ -75,6 +75,14 @@ static inline FRESULT _wrap_f_truncate(FIL* fp)
     return f_truncate(fp);
 }
 
+#ifdef DEBUG_BUILD
+static inline FRESULT _wrap_f_expand(FIL* fp, FSIZE_t fsz, BYTE opt)
+{
+    _blocking_wait_core0_grant();
+    return f_expand(fp, fsz, opt);
+}
+#endif
+
 static inline FRESULT _wrap_f_sync(FIL* fp)
 {
     _blocking_wait_core0_grant();
@@ -103,10 +111,24 @@ static inline FSIZE_t _wrap_f_tell(FIL* fp)
 /  Class variables
 /-----------------*/
 uint32_t wav_file::_wav_buf[SPDIF_BLOCK_SIZE*3/4 * NUM_SUB_FRAME_BUF / 2];
+#ifdef DEBUG_BUILD
+uint32_t wav_file::_test_preset_mbytes = 0;
+#endif
 
 /*------------------------/
 /  Public class functions
 /------------------------*/
+#ifdef DEBUG_BUILD
+void wav_file::set_test_preset_mbytes(const uint32_t mbytes)
+{
+    _test_preset_mbytes = mbytes;
+}
+
+uint32_t wav_file::get_test_preset_mbytes()
+{
+    return _test_preset_mbytes;
+}
+#endif
 
 /*-----------------/
 /  Constructor
@@ -125,10 +147,14 @@ wav_file::wav_file(const uint32_t suffix, const uint32_t sample_freq, const bits
     _best_bandwidth(-INFINITY),
     _worst_bandwidth(INFINITY),
     _worst_queue_ratio(0.0f),
+    _header_written(false),
     _data_written(false),
     _truncate_sec(0.0f),
     _next_sync_bytes(PERIODIC_SYNC_BYTES),
     _sync_pending(false)
+#ifdef DEBUG_BUILD
+    , _test_preset_bytes(0)
+#endif
 {
     const int folder_num = spdif_rec_wav::get_folder();
     char wav_filename[MAX_PATH_LEN + 1];  // in current directory (folder to record)
@@ -138,12 +164,26 @@ wav_file::wav_file(const uint32_t suffix, const uint32_t sample_freq, const bits
     }
     _filename = std::string(wav_filename);
 
+#ifdef DEBUG_BUILD
+    // [test] preset only for the file prepared at standby start (core1 doesn't access the file meanwhile)
+    // aligned also to 4 bytes as recorded data (written by multiple of 4 bytes): otherwise the file position
+    // would make FatFs pass unaligned buffers, which SDIO diskio writes block by block through its staging buffer
+    const uint64_t test_block_align = (static_cast<uint32_t>(_bits_per_sample)/8) * NUM_CHANNELS * 4;
+    const uint64_t test_preset_bytes = spdif_rec_wav::is_recording() ? 0 :
+        static_cast<uint64_t>(_test_preset_mbytes) * 1024 * 1024 / test_block_align * test_block_align;
+    if (test_preset_bytes > 0) {
+        _test_preset_mbytes = 0;  // apply only once (constructor runs on core0 as 'p' command)
+    }
+#endif
+
     _drain_core0_grant();
     for ( ; ; ) {
         FRESULT fr;     /* FatFs return code */
-        UINT bw;
         uint8_t buf[wav_header::MAX_HEADER_SIZE];
 
+        // create the file without writing the header (written by the first data write on core1, see _write_core()):
+        // writing it here would allocate a cluster right after the cluster of the file being recorded, which would
+        // fragment that file and make f_sync / finalize write its FAT chain on exFAT
         fr = _wrap_f_open(&_fil, _filename.c_str(), FA_WRITE | FA_CREATE_ALWAYS);
         if (fr != FR_OK) break;
         _opened = true;
@@ -152,10 +192,39 @@ wav_file::wav_file(const uint32_t suffix, const uint32_t sample_freq, const bits
         _rf64_reserved = _rf64_requested && _fil.obj.fs->fs_type == FS_EXFAT;
         _header_size = wav_header::generate(buf, _sample_freq, static_cast<uint16_t>(_bits_per_sample), NUM_CHANNELS, _rf64_reserved, 0);
 
-        fr = _wrap_f_write(&_fil, buf, _header_size, &bw);
-        if (fr != FR_OK || bw != _header_size) break;
+#ifdef DEBUG_BUILD
+        // [test] allocate clusters to emulate large file without writing actual data
+        uint64_t test_t0 = 0;
+        if (test_preset_bytes > 0) {
+            test_t0 = _micros();
+            fr = _wrap_f_expand(&_fil, _header_size + test_preset_bytes, 1);
+            if (fr != FR_OK) {
+                spdif_rec_wav::log_printf("[test] preset failed at f_expand (%d)\r\n", fr);
+                break;
+            }
+            // the preset area follows the header
+            UINT bw;
+            fr = _wrap_f_write(&_fil, buf, _header_size, &bw);
+            if (fr != FR_OK || bw != _header_size) break;
+            _header_written = true;
+        }
+#endif
+
+        // write the directory entry
         fr = _wrap_f_sync(&_fil);
         if (fr != FR_OK) break;
+
+#ifdef DEBUG_BUILD
+        if (test_preset_bytes > 0) {
+            fr = _test_preset(test_preset_bytes);
+            if (fr != FR_OK) {
+                spdif_rec_wav::log_printf("[test] preset failed (%d)\r\n", fr);
+                break;
+            }
+            spdif_rec_wav::log_printf("[test] preset %llu bytes for \"%s\" (%llu ms)\r\n", test_preset_bytes, _filename.c_str(),
+                                      (_micros() - test_t0) / 1000);
+        }
+#endif
 
         return;
     }
@@ -255,8 +324,9 @@ wav_file::~wav_file()
             fr = _wrap_f_sync(&_fil);
             if (fr != FR_OK) break;
 
-            fr = _stepwise_seek(cur_pos);
-            if (fr != FR_OK) break;
+            // no need to seek back to the end because FAT chain is already filled by the first f_sync above
+            // and f_close doesn't depend on the file position (seeking back to the end of 4 GB file took about
+            // 9 sec by 10 MB steps, each waiting for core0 grant while the next file is recorded)
             fr = _wrap_f_close(&_fil);
             if (fr != FR_OK) break;
         }
@@ -339,7 +409,11 @@ void wav_file::report_final() const
     const char* rf64_note = wav_header::is_rf64(_rf64_reserved, _total_bytes - _get_truncate_bytes()) ? " (RF64)" : "";
     spdif_rec_wav::log_printf("recorded \"%s\"%s @ %d bits %5.1f KHz (%6.1f Kbps) total %llu bytes (time:  %d:%02d.%03d)\r\n", _filename.c_str(), rf64_note, _bits_per_sample, static_cast<float>(_sample_freq)*1e-3, static_cast<float>(_bits_per_sample)*_sample_freq*2*1e-3, _total_bytes + _header_size, total_sec/60, total_sec%60, total_sec_dp);
     if (spdif_rec_wav::get_verbose()) {
-        float avg_bw = static_cast<float>(_total_bytes) / _total_time_us * 1e3;
+        uint64_t written_bytes = _total_bytes;
+#ifdef DEBUG_BUILD
+        written_bytes -= _test_preset_bytes;  // [test] preset data is not written
+#endif
+        float avg_bw = static_cast<float>(written_bytes) / _total_time_us * 1e3;
         printf("SD Card writing bandwidth\r\n");
         printf(" avg:   %7.2f KB/s\r\n", avg_bw);
         printf(" best:  %7.2f KB/s\r\n", _best_bandwidth);
@@ -410,10 +484,36 @@ FRESULT wav_file::_stepwise_seek(const FSIZE_t pos)
     return fr;
 }
 
+#ifdef DEBUG_BUILD
+FRESULT wav_file::_test_preset(const uint64_t preset_bytes)
+{
+    // [test] emulate large file actually recorded: the area allocated by f_expand is a contiguous chain
+    // (stat 2 on exFAT without FAT chain, as a recorded file kept contiguous) and recording continues after it
+    // seek to the end of preset data as if it has been recorded
+    FRESULT fr = _stepwise_seek(_header_size + preset_bytes);
+    if (fr != FR_OK) return fr;
+    _total_bytes = preset_bytes;
+    _test_preset_bytes = preset_bytes;
+    _next_sync_bytes = _total_bytes + PERIODIC_SYNC_BYTES;
+    return FR_OK;
+}
+#endif
+
 uint32_t wav_file::_write_core(const uint32_t* buff, const uint32_t sub_frame_count)
 {
     FRESULT fr;     /* FatFs return code */
     UINT bw;
+
+    if (!_header_written) {
+        // header of the size decided at file creation, rewritten in finalize with the actual size
+        uint8_t header[wav_header::MAX_HEADER_SIZE];
+        wav_header::generate(header, _sample_freq, static_cast<uint16_t>(_bits_per_sample), NUM_CHANNELS, _rf64_reserved, 0);
+        fr = _wrap_f_write_priority(&_fil, static_cast<const void *>(header), _header_size, &bw);
+        if (fr != FR_OK || bw != static_cast<UINT>(_header_size)) {
+            spdif_rec_wav::report_error(spdif_rec_wav::error_type_t::WAV_DATA_WRITE_FAIL);
+        }
+        _header_written = true;
+    }
 
     if (_bits_per_sample == bits_per_sample_t::_16BITS) {
         for (int i = 0; i < sub_frame_count; i++) {

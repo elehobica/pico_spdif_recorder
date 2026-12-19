@@ -20,6 +20,8 @@ protected:
     // === Private class constants ===
     static constexpr int MAX_NUM_DIGITS = 9;  // to avoid int overflow
     static constexpr int FOLDER_NAME_SIZE = 12;  // enough for any int
+    // log file smaller than this has only the line written at boot (one log message is less than 256 bytes)
+    static constexpr FSIZE_t MAX_BOOT_LOG_SIZE = 256;
     static constexpr int PATH_SIZE = FOLDER_NAME_SIZE + 1 + FF_LFN_BUF + 1;
 
     // === Private class functions ===

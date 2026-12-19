@@ -28,18 +28,22 @@ Options:
   -k, --keep     Keep build directory contents (incremental build)
   -s, --sync-interval MBYTES
                  Periodic f_sync interval of wav file in MB (default: 64, 0 = disabled)
+  -d, --debug    Debug build with test commands (e.g. 'p' preset of a large file), not for release
+                 (same output folders as release)
 EOF
 }
 
 TARGET=all
 KEEP=0
 SYNC_MBYTES=
+DEBUG=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     pico|pico2|all) TARGET="$1" ;;
     -h|--help)      usage; exit 0 ;;
     -k|--keep)      KEEP=1 ;;
+    -d|--debug)     DEBUG=1 ;;
     -s|--sync-interval)
       shift
       if [[ ! "$1" =~ ^[0-9]+$ ]]; then echo "Invalid sync interval: $1" >&2; usage; exit 1; fi
@@ -78,6 +82,11 @@ if [[ -n "$SYNC_MBYTES" ]]; then
 else
   CMAKE_OPT="-UPERIODIC_SYNC_MBYTES"  # clear cached value to use default
 fi
+if [[ "$DEBUG" -eq 1 ]]; then
+  CMAKE_OPT="$CMAKE_OPT -DDEBUG_BUILD=ON"
+else
+  CMAKE_OPT="$CMAKE_OPT -DDEBUG_BUILD=OFF"  # override cached value with -k
+fi
 
 case "$TARGET" in
   pico|all)
@@ -97,5 +106,7 @@ esac
 echo ""
 echo "===== Output ====="
 for d in "${BUILT_DIRS[@]}"; do
-  [[ -f "$PROJECT_ROOT/$d/pico_spdif_recorder.uf2" ]] && echo "  $d/pico_spdif_recorder.uf2"
+  for f in "$PROJECT_ROOT/$d"/*.uf2; do
+    [[ -f "$f" ]] && echo "  $d/$(basename "$f")"
+  done
 done

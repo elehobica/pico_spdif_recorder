@@ -61,6 +61,14 @@ if(DEFINED PERIODIC_SYNC_MBYTES)
     target_compile_definitions(${PROJECT_NAME} PRIVATE PERIODIC_SYNC_MBYTES=${PERIODIC_SYNC_MBYTES}u)
 endif()
 
+# debug build: adds test commands (e.g. preset of a large file) to the serial interface, not for release
+# (compiler optimization is the same as release: independent of CMAKE_BUILD_TYPE)
+option(DEBUG_BUILD "Build with test commands" OFF)
+if(DEBUG_BUILD)
+    message(STATUS "DEBUG_BUILD=ON")
+    target_compile_definitions(${PROJECT_NAME} PRIVATE DEBUG_BUILD=1)
+endif()
+
 pico_enable_stdio_usb(${PROJECT_NAME} 1)
 pico_enable_stdio_uart(${PROJECT_NAME} 0)
 

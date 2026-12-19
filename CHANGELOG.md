@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ## [Unreleased]
 ### Changed
 * Show version, board and card info in help ('h' command) as well as at boot
+* Keep WAV files on exFAT contiguous so that no FAT chain is written in periodic sync and finalize: the WAV header is written at the first write of audio data instead of when the file is prepared, and the log file gets its first line (version, board and card) at boot
+* Shorten finalize of a WAV file split at 4 GB during recording (about 9 sec before) by not seeking back to its end before closing it
 
 ## [1.1.0] - 2026-10-21
 ### Added

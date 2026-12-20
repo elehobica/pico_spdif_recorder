@@ -1,10 +1,10 @@
 if (NOT TARGET pico_fatfs_customized)
-    # pico_fatfs_diskio (disk I/O by SPI) and pico_fatfs_sdio (SDIO) of pico_fatfs, without its FatFs
+    # pico_fatfs_for_custom (disk I/O by SPI) and pico_fatfs_sdio (SDIO) of pico_fatfs, without its FatFs
     add_subdirectory(pico_fatfs pico_fatfs)
 
     add_library(pico_fatfs_customized INTERFACE)
 
-    set(FATFS_REV R0.15)
+    set(FATFS_REV R0.16)
 
     target_sources(pico_fatfs_customized INTERFACE
         ${CMAKE_CURRENT_LIST_DIR}/pico_fatfs/fatfs/ffunicode.c  # original
@@ -23,7 +23,7 @@ if (NOT TARGET pico_fatfs_customized)
     target_link_libraries(pico_fatfs_customized INTERFACE
         pico_aon_timer
         pico_stdlib
-        pico_fatfs_diskio
+        pico_fatfs_for_custom
         pico_fatfs_sdio
     )
 endif()

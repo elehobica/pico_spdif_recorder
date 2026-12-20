@@ -221,13 +221,16 @@ static bool _fatfs_init()
     pico_fatfs_set_spi_config(&fatfs_spi_config);
     pico_fatfs_sdio_config_t fatfs_sdio_config = {
         pio1,  // pio0 is used by pico_spdif_rx (SDIO needs 30 of 32 instructions)
+        SDIO_CLK_FAST_DEFAULT,  // upper limit of SD clock
         PIN_SDIO_CLK,
         PIN_SDIO_CMD,
         PIN_SDIO_DAT0,
         true,  // High Speed if supported
         true   // use internal pullup
     };
-    pico_fatfs_set_sdio_config(&fatfs_sdio_config);
+    if (!pico_fatfs_set_sdio_config(&fatfs_sdio_config)) {
+        printf("ERROR: invalid SDIO configuration\r\n");
+    }
 
     // board for both (MISO / CS also wired to DAT0 / DAT3): SDIO, then SPI if SDIO fails
     //   (e.g. the card was accessed by SPI and stays in SPI mode until power off)
